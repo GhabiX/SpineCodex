@@ -20,9 +20,13 @@
 
 ## Overview
 
-Long-horizon software engineering naturally unfolds as nested subtasks, yet large language models consume a prefix-sensitive linear context. Flat history compaction loses subtask boundaries and triggers repeated file rereads, while spawning a child agent for every subtask adds heavy cross-session handoff and waiting overhead on sequential work.
+In long-horizon coding runs, agents need full details while a subtask is running, but only its conclusion once it is done. Flat-history harnesses hit three core challenges:
 
-**SpineCodex** places long-horizon execution under a persistent work tree (**`SpineTree`**)&mdash;acting as the **structural spine** from which subtasks branch out and fold back. The agent declares subtask boundaries as it reasons, keeping local sequential steps inline while delegating independent branches in parallel when needed. Before each model call, the Spine runtime compiles `SpineTree` into minimal effective context&mdash;replacing completed subtasks with their returned results while keeping unfinished parent context byte-for-byte intact for prefix-cache reuse.
+1. **Structural mismatch**: Real coding tasks are recursive trees of nested subtasks, while LLMs read one flat linear tape&mdash;keeping everything bloats context, and editing the middle breaks prompt/KV caching.
+2. **Unmanaged implicit boundaries**: Agents already mark local scope in prose (*"First, I'll write a repro test to isolate the bug"*), but harnesses do not track or manage those boundaries&mdash;and compaction slices right across them.
+3. **Context length vs. task lifecycle**: Global compaction fires on a fixed token threshold instead of local task state and lifecycle&mdash;dropping live facts an active parent task still needs and causing drift (while spawning subagents for sequential steps adds heavy cross-session context-resending overhead).
+
+**SpineCodex** makes a persistent subtask tree (**`SpineTree`**) the source of truth and compiles it into minimal effective LLM context before every call&mdash;folding finished subtasks into concise conclusions while keeping active parent context intact and prefix-cache hits warm.
 
 ## Quick Start
 
@@ -42,11 +46,11 @@ spine-codex
   <img src="./.github/assets/spine-workflow.png" width="820" alt="Spine architecture overview" />
 </p>
 
-Spine resolves the tension between nested work and linear context across three coordinated layers:
+Spine addresses each challenge by compiling `SpineTree` into LLM context before every turn:
 
-- **Agent-declared boundaries, runtime-managed structure**: As the agent reasons, it marks subtask entries and conclusions via lightweight primitives (`Open`, `Close`, `Next`, `Spawn`). The compilation frontend maintains the persistent `SpineTree` so completed intermediate traces remain archived without cluttering active context.
-- **Unified work tree without unnecessary subagent overhead**: `SpineTree` decouples boundary management from subagent spawning&mdash;sequential subtasks open and close locally within the current session (`Open` / `Close` / `Next`), while independent tasks scale out in parallel via `Spawn`, returning results into the same tree.
-- **Just-in-time context compilation & prefix-cache hits**: Because innermost subtasks finish first, completed branches collapse at the active suffix into concise returned results. Preceding parent context stays unchanged and continues to hit prompt caches.
+- **Managed boundaries (`Open` / `Close` / `Next` / `Spawn`)**: Lightweight model-driven primitives turn local intent into explicit runtime tree nodes outside chat. Sequential subtasks open and close locally without subagent overhead, while independent branches scale out in parallel via `Spawn` into the same tree.
+- **Lifecycle-driven folding**: The instant a subtask closes, its noisy exploration trace folds into a concise returned conclusion while active parent tasks remain full and verbatim&mdash;and raw logs stay archived losslessly on the tree.
+- **Prefix-cache safe by construction**: DFS compiles the tree as a LIFO stack, so folding happens strictly at the active right edge of the compiled prompt. Everything earlier stays byte-identical and KV caching stays warm.
 
 For formal definitions, compilation rules, and ablation studies, see the paper: [*Spine: Compiling Subtask Trees into Structured Context for Long-Horizon Coding Agents*](https://arxiv.org/abs/2610.37224).
 
