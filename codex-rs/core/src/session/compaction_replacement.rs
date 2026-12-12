@@ -48,8 +48,23 @@ impl<'a> PrefixCompactionInstallation<'a> {
         {
             return None;
         }
-        let current = state.history.annotated_items();
-        let suffix = &current[self.prefix.len..];
+        let projected_history = self.prefix
+            .spine_projection
+            .as_ref()
+            .map(|_| state.clone_model_context());
+        let suffix = if let Some(captured) = &self.prefix.spine_projection {
+            let current = projected_history
+                .as_ref()
+                .expect("captured Spine projection")
+                .annotated_items();
+            // Open/close may rewrite already-captured context without replacing native history.
+            if !current.starts_with(captured.as_slice()) {
+                return None;
+            }
+            &current[captured.len()..]
+        } else {
+            &state.history.annotated_items()[self.prefix.len..]
+        };
         let initial_context = self.initial_context;
         // The unchanged suffix already contains updates through this baseline.
         if let Some(previous) = state.history.world_state_baseline() {
@@ -80,7 +95,7 @@ impl<'a> PrefixCompactionInstallation<'a> {
         }
         // Prefix replacement already retains all edits in the live suffix.
         let input_goal_ids = Default::default();
-        let (window_number, window_ids) = state.advance_auto_compact_window();
+        let (window_number, window_ids) = state.next_auto_compact_window();
         Some(CompactedHistoryReplacement {
             items,
             world_state_baseline,

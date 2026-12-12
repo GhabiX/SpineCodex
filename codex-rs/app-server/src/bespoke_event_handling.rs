@@ -1316,6 +1316,22 @@ pub(crate) async fn apply_bespoke_event_handling(
             )
             .await;
         }
+        EventMsg::SpineTreeUpdate(spine_tree_event) => {
+            let notification = item_event_to_server_notification(
+                EventMsg::SpineTreeUpdate(spine_tree_event),
+                &conversation_id.to_string(),
+                &event_turn_id,
+            );
+            outgoing.send_server_notification(notification).await;
+        }
+        EventMsg::SpineSpawnProgress(progress) => {
+            let notification = item_event_to_server_notification(
+                EventMsg::SpineSpawnProgress(progress),
+                &conversation_id.to_string(),
+                &event_turn_id,
+            );
+            outgoing.send_server_notification(notification).await;
+        }
         EventMsg::ShutdownComplete => {
             // The proxy waiter may send its resolution after this last core event.
             let approvals = std::mem::take(&mut thread_state.lock().await.network_approvals);
@@ -2152,6 +2168,10 @@ mod tests {
         };
         Ok(envelope.notification)
     }
+
+    // R037's positive history-replacement notification behavior is exercised over
+    // the public native thread/revert API in suite/v2/thread_revert.rs. The old
+    // ThreadRolledBack event and pending_rollbacks response path no longer exist.
 
     fn turn_complete_event(turn_id: &str) -> TurnCompleteEvent {
         TurnCompleteEvent {

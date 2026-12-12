@@ -1,3 +1,6 @@
+mod request_future;
+
+use self::request_future::boxed_request_future;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -282,6 +285,7 @@ impl ConnectionSessionState {
         Some(ConnectionActivation {
             id,
             request_attestation: self.request_attestation(),
+            experimental_api_enabled: self.experimental_api_enabled(),
             broadcasts: self.routing.publish(policy)?,
         })
     }
@@ -291,6 +295,7 @@ impl ConnectionSessionState {
 pub(crate) struct ConnectionActivation {
     id: ConnectionId,
     request_attestation: bool,
+    experimental_api_enabled: bool,
     broadcasts: OpenBroadcasts,
 }
 
@@ -307,6 +312,8 @@ pub(crate) struct MessageProcessorArgs {
     pub(crate) feedback: CodexFeedback,
     pub(crate) log_db: Option<LogDbLayer>,
     pub(crate) state_db: Option<StateDbHandle>,
+    #[cfg(test)]
+    pub(crate) thread_store_override: Option<Arc<dyn codex_thread_store::ThreadStore>>,
     pub(crate) config_warnings: Vec<ConfigWarningNotification>,
     pub(crate) startup_warnings_tx: mpsc::UnboundedSender<String>,
     pub(crate) session_source: SessionSource,
@@ -337,6 +344,8 @@ impl MessageProcessor {
             feedback,
             log_db,
             state_db,
+            #[cfg(test)]
+            thread_store_override,
             config_warnings,
             startup_warnings_tx,
             session_source,
@@ -379,6 +388,8 @@ impl MessageProcessor {
                 })
             })
             .build();
+        #[cfg(test)]
+        let thread_store = thread_store_override.unwrap_or(thread_store);
         // Queue persistence requires SQLite, so in-memory thread stores and
         // app servers without a state database do not have a queue backend.
         let queue_store: Option<Arc<dyn QueueStore>> = match &config.experimental_thread_store {
@@ -804,7 +815,7 @@ impl MessageProcessor {
                 };
                 // Embedded startup may broadcast during registration.
                 activation.broadcasts.open();
-                self.connection_initialized(activation.id, activation.request_attestation)
+                self.connection_initialized(activation.id, activation.request_attestation, activation.experimental_api_enabled)
                     .await;
                 true
             })
@@ -899,12 +910,17 @@ impl MessageProcessor {
                 ServerNotification::RemoteControlStatusChanged(status),
             )
             .await;
-        self.connection_initialized(activation.id, activation.request_attestation)
+        self.connection_initialized(activation.id, activation.request_attestation, activation.experimental_api_enabled)
             .await;
         activation.broadcasts.open();
     }
 
-    async fn connection_initialized(&self, connection_id: ConnectionId, request_attestation: bool) {
+    async fn connection_initialized(
+        &self,
+        connection_id: ConnectionId,
+        request_attestation: bool,
+        experimental_api_enabled: bool,
+    ) {
         self.outgoing.connection_initialized(connection_id).await;
         self.account_processor
             .notify_workspace_routing_to_connection(connection_id);
@@ -913,6 +929,7 @@ impl MessageProcessor {
                 connection_id,
                 ConnectionCapabilities {
                     request_attestation,
+                    experimental_api_enabled,
                 },
             )
             .await;
@@ -1448,8 +1465,8 @@ impl MessageProcessor {
                 .await
                 .map(|response| Some(response.into())),
             ClientRequest::ThreadStart { params, .. } => {
-                self.thread_processor
-                    .thread_start(
+                boxed_request_future(|| {
+                    self.thread_processor.thread_start(
                         request_id.clone(),
                         params,
                         app_server_client_name.clone(),
@@ -1457,7 +1474,8 @@ impl MessageProcessor {
                         client_mcp_extensions.clone(),
                         request_context,
                     )
-                    .await
+                })
+                .await
             }
             ClientRequest::ThreadUnsubscribe { params, .. } => {
                 let thread_id = params.thread_id.clone();
@@ -1471,26 +1489,28 @@ impl MessageProcessor {
                 Ok(response)
             }
             ClientRequest::ThreadResume { params, .. } => {
-                self.thread_processor
-                    .thread_resume(
+                boxed_request_future(|| {
+                    self.thread_processor.thread_resume(
                         ThreadResumeTarget::Client(request_id.clone()),
                         params,
                         app_server_client_name.clone(),
                         client_version.clone(),
                         client_mcp_extensions.clone(),
                     )
-                    .await
+                })
+                .await
             }
             ClientRequest::ThreadFork { params, .. } => {
-                self.thread_processor
-                    .thread_fork(
+                boxed_request_future(|| {
+                    self.thread_processor.thread_fork(
                         request_id.clone(),
                         params,
                         app_server_client_name.clone(),
                         client_version.clone(),
                         client_mcp_extensions.clone(),
                     )
-                    .await
+                })
+                .await
             }
             ClientRequest::ThreadSample { params, .. } => self
                 .thread_processor
@@ -1672,14 +1692,15 @@ impl MessageProcessor {
                     .await
             }
             ClientRequest::ThreadRevert { params, .. } => {
-                self.thread_processor
-                    .thread_revert(
+                boxed_request_future(|| {
+                    self.thread_processor.thread_revert(
                         request_id.clone(),
                         params,
                         app_server_client_name.clone(),
                         client_version.clone(),
                     )
-                    .await
+                })
+                .await
             }
             ClientRequest::ThreadList { params, .. } => {
                 self.thread_processor.thread_list(params).await
@@ -2182,6 +2203,9 @@ impl MessageProcessor {
             ClientRequest::FeedbackSave { params, .. } => {
                 self.feedback_processor.feedback_save(params).await
             }
+            ClientRequest::SpineFeedbackUpload { params, .. } => {
+                self.feedback_processor.spine_feedback_upload(params).await
+            }
         };
 
         match result {
@@ -2213,7 +2237,7 @@ mod initialize_tests;
 
 #[cfg(test)]
 #[path = "message_processor_thread_lifecycle_tests.rs"]
-mod thread_lifecycle_tests;
+pub(crate) mod thread_lifecycle_tests;
 
 #[cfg(test)]
 #[path = "message_processor_workspace_routing_tests.rs"]

@@ -64,6 +64,8 @@ pub(crate) fn without_notification_media(notification: ServerNotification) -> Se
         | ServerNotification::ThreadUnarchived(_)
         | ServerNotification::ThreadClosed(_)
         | ServerNotification::ThreadReverted(_)
+        | ServerNotification::SpineTreeUpdated(_)
+        | ServerNotification::SpineSpawnProgressUpdated(_)
         | ServerNotification::SkillsChanged(_)
         | ServerNotification::ThreadNameUpdated(_)
         | ServerNotification::ThreadSectionChanged(_)
@@ -221,6 +223,7 @@ fn without_thread_item_media(mut item: ThreadItemPayload) -> ThreadItemPayload {
         | ThreadItemPayload::Sleep(_)
         | ThreadItemPayload::EnteredReviewMode { .. }
         | ThreadItemPayload::ExitedReviewMode { .. }
+        | ThreadItemPayload::SpineTree { .. }
         | ThreadItemPayload::ContextCompaction { .. } => {}
     }
     item

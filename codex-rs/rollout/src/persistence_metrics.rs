@@ -289,6 +289,8 @@ fn rollout_item_type(item: &RolloutItem) -> String {
                 "realtime.session_input_saved".to_string()
             }
         },
+        RolloutItem::SpineSamplingStarted(_) => "spine_sampling_started".to_string(),
+        RolloutItem::SpineTransition(_) => "spine_transition".to_string(),
         RolloutItem::EventMsg {
             event: EventMsg::ItemCompleted(event),
             ..

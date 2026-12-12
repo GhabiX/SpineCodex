@@ -5,6 +5,7 @@ use super::*;
 use crate::RemoteAppServerEndpoint;
 use crate::exec_command::escape_command;
 use crate::status::remote_connection::sanitized_websocket_url;
+use codex_install_context::distribution::CLI_COMMAND;
 
 /// A persisted thread that can be resumed after the TUI exits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,7 +107,7 @@ impl App {
         let disconnect_info = thread_id.and_then(|thread_id| {
             let command = match &self.app_server_target {
                 AppServerTarget::Embedded | AppServerTarget::Cloud => return None,
-                AppServerTarget::LocalDaemon { .. } => vec!["codex".to_string()],
+                AppServerTarget::LocalDaemon { .. } => vec![CLI_COMMAND.to_string()],
                 AppServerTarget::Remote { endpoint } => {
                     let address = match endpoint {
                         RemoteAppServerEndpoint::WebSocket { websocket_url, .. } => {
@@ -123,7 +124,7 @@ impl App {
                             format!("unix://{}", socket_path.display())
                         }
                     };
-                    vec!["codex".to_string(), "--remote".to_string(), address]
+                    vec![CLI_COMMAND.to_string(), "--remote".to_string(), address]
                 }
             };
             let turn_may_be_running = match exit_reason {
@@ -239,12 +240,12 @@ impl AppExitInfo {
             lines.push("To continue this session, run:".to_string());
             lines.push(format!(
                 "  {}",
-                color_command(format!("codex resume {}", thread.thread_id)),
+                color_command(format!("{CLI_COMMAND} resume {}", thread.thread_id)),
             ));
             if let Some(thread_name) = thread.thread_name.filter(|name| !name.is_empty()) {
                 lines.push(format!(
                     "Or run {} and select {}.",
-                    color_command("codex resume --all".to_string()),
+                    color_command(format!("{CLI_COMMAND} resume --all")),
                     color_command(thread_name),
                 ));
             }

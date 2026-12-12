@@ -31,6 +31,7 @@ use crate::tools::handlers::RequestUserInputAsyncHandler;
 use crate::tools::handlers::RequestUserInputHandler;
 use crate::tools::handlers::SendMessageToUserAsyncHandler;
 use crate::tools::handlers::SleepHandler;
+use crate::tools::handlers::SpineHandler;
 use crate::tools::handlers::TestSyncHandler;
 use crate::tools::handlers::ToolSearchHandlerCache;
 use crate::tools::handlers::ViewImageHandler;
@@ -66,6 +67,7 @@ use crate::tools::hosted_spec::WebSearchToolOptions;
 use crate::tools::hosted_spec::create_web_search_tool;
 use crate::tools::multi_agent_tool::multi_agent_v2_handler;
 use crate::tools::registry::NativeReview;
+use crate::tools::registry::ModelVisibleToolOwner;
 use crate::tools::registry::RegisteredTool;
 use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
@@ -663,13 +665,15 @@ pub(crate) fn finalize_tool_router(
         }
     }
 
-    let model_visible_specs = build_model_visible_specs(
+    let (base_model_visible_specs, spine_model_visible_spec) = build_model_visible_specs(
         turn_context,
         model_info,
         &registry,
         &code_mode_tool_names,
         hosted_specs,
-    );
+    )?;
+    let mut model_visible_specs = base_model_visible_specs.clone();
+    model_visible_specs.extend(spine_model_visible_spec.clone());
     let tool_namespaces_info = include_tool_namespaces_info
         .then(|| {
             collect_tool_namespaces_info(&registry, &code_mode_tool_names, &model_visible_specs)
@@ -679,7 +683,8 @@ pub(crate) fn finalize_tool_router(
 
     let router = ToolRouter::from_parts(
         registry,
-        model_visible_specs,
+        base_model_visible_specs,
+        spine_model_visible_spec,
         tool_mode,
         code_mode_tool_names,
         exec_definitions,
@@ -788,8 +793,9 @@ fn build_model_visible_specs(
     registry: &ToolRegistry,
     code_mode_tool_names: &BTreeMap<String, ToolName>,
     hosted_specs: Vec<ToolSpec>,
-) -> Vec<ToolSpec> {
-    let mut specs = Vec::new();
+) -> CodexResult<(Vec<ToolSpec>, Option<ToolSpec>)> {
+    let mut base_specs = Vec::new();
+    let mut spine_specs = Vec::new();
     // Async messaging can still need top-level discovery when exec has its own search.
     let needs_model_search = model_info.deferred_message_user_tools
         && effective_tool_mode(turn_context, model_info) == ToolMode::CodeModeOnly
@@ -822,22 +828,44 @@ fn build_model_visible_specs(
         if !directly_visible && let ToolSpec::ToolSearch { description, .. } = &mut spec {
             *description = "Search for deferred tools that are callable directly by the model. Use `exec` to discover tools available in Code Mode, including MCP tools.".to_string();
         }
-        specs.push(spec_for_model_request(
+        let spec = spec_for_model_request(
             turn_context,
             model_info,
             exposure,
             &tool_name,
             code_mode_tool_names,
             spec,
-        ));
+        );
+        match tool.runtime.model_visible_owner() {
+            ModelVisibleToolOwner::Base => base_specs.push(spec),
+            ModelVisibleToolOwner::Spine => spine_specs.push(spec),
+        }
     }
-    specs.extend(hosted_specs);
+    base_specs.extend(hosted_specs);
 
-    let mcp_namespaces = registry
-        .mcp_namespaces()
-        .map(|(_, namespace)| namespace)
-        .collect();
-    merge_into_namespaces(specs, &mcp_namespaces)
+    let mcp_namespaces = registry.mcp_namespaces().map(|(_, namespace)| namespace).collect();
+    let base_specs = merge_into_namespaces(base_specs, &mcp_namespaces);
+    let mut spine_specs = merge_into_namespaces(spine_specs, &mcp_namespaces);
+
+    let spine_spec = match spine_specs.pop() {
+        None => None,
+        Some(ToolSpec::Namespace(namespace)) if spine_specs.is_empty() => {
+            if base_specs.iter().any(
+                |spec| matches!(spec, ToolSpec::Namespace(base) if base.name == namespace.name),
+            ) {
+                return Err(CodexErrorDetails::ToolCollision(namespace.name).into());
+            }
+            Some(ToolSpec::Namespace(namespace))
+        }
+        Some(_) => {
+            return Err(CodexErrorDetails::InvalidRequest(
+                "Spine model-visible tools did not coalesce into one namespace".to_string(),
+            )
+            .into());
+        }
+    };
+
+    Ok((base_specs, spine_spec))
 }
 
 fn spec_for_model_request(
@@ -1515,6 +1543,24 @@ fn add_core_utility_tools(
     if turn_context.config.update_plan_enabled {
         registry.add(PlanHandler);
     }
+
+    let spine_tools = turn_context
+        .config
+        .spine
+        .tools()
+        .clone()
+        .with_spawn_max_items(
+            turn_context
+                .config
+                .spine_spawn
+                .max_concurrent_threads_per_session
+                .saturating_sub(1),
+        );
+    SpineHandler::add_tools(
+        &spine_tools,
+        turn_context.collaboration_mode().mode,
+        |handler| registry.add(handler),
+    );
 
     if features.enabled(Feature::DeferredExecutor) {
         registry.add(WaitForEnvironmentHandler::new(

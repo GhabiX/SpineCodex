@@ -586,6 +586,7 @@ impl TurnToolCounts {
             | ThreadItemPayload::Sleep(_)
             | ThreadItemPayload::EnteredReviewMode { .. }
             | ThreadItemPayload::ExitedReviewMode { .. }
+            | ThreadItemPayload::SpineTree { .. }
             | ThreadItemPayload::ContextCompaction { .. } => return,
         }
         self.total += 1;
@@ -3031,6 +3032,7 @@ pub(crate) fn tracked_tool_item_id(item: &ThreadItemPayload) -> Option<&str> {
         | ThreadItemPayload::Sleep(_)
         | ThreadItemPayload::EnteredReviewMode { .. }
         | ThreadItemPayload::ExitedReviewMode { .. }
+        | ThreadItemPayload::SpineTree { .. }
         | ThreadItemPayload::ContextCompaction { .. } => None,
     }
 }

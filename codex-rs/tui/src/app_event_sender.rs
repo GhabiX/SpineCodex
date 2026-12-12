@@ -1,12 +1,16 @@
 //! Convenience sender for app events and common outbound TUI commands.
 //!
 //! This wraps the raw channel so call sites can submit typed `AppCommand`s
-//! without duplicating event construction or session logging behavior.
+//! without duplicating event construction or session logging behavior. Snapshot replay uses local
+//! sender clones to stamp history mutations with a thread and generation; live sender clones are
+//! unaffected. Replacing or clearing the visible transcript invalidates old queued replay events.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use crate::app_command::AppCommand;
@@ -23,6 +27,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::app_event::AppEvent;
+use crate::app_event::SpineProjectionEvent;
 use crate::backend_id::ThreadViewId;
 use crate::session_log;
 
@@ -40,6 +45,9 @@ pub(crate) struct AppEventSender {
     channel: Arc<Mutex<UnboundedSender<AppEvent>>>,
     pub(crate) pasted_images: Arc<crate::clipboard_paste::PastedImages>,
     pub(crate) voice_only: Arc<AtomicBool>,
+    spine_projection_epochs: Arc<Mutex<HashMap<ThreadId, u64>>>,
+    history_replay_epoch: Arc<AtomicU64>,
+    history_replay_owner: Option<(ThreadId, u64)>,
     pub(crate) backend_id: Option<crate::backend_id::BackendId>,
     generation: Option<uuid::Uuid>,
     view_routing: ViewRouting,
@@ -72,6 +80,9 @@ impl AppEventSender {
             channel: Arc::new(Mutex::new(app_event_tx)),
             voice_only: Arc::default(),
             pasted_images: Arc::default(),
+            spine_projection_epochs: Arc::default(),
+            history_replay_epoch: Arc::default(),
+            history_replay_owner: None,
             backend_id: None,
             generation: None,
             view_routing: ViewRouting::Direct,
@@ -162,6 +173,9 @@ impl AppEventSender {
         Self {
             channel: Arc::new(Mutex::new(app_event_tx)),
             voice_only: Arc::default(),
+            spine_projection_epochs: Arc::new(Mutex::new(HashMap::new())),
+            history_replay_epoch: Arc::new(AtomicU64::new(0)),
+            history_replay_owner: None,
             pasted_images: self.pasted_images.clone(),
             backend_id: None,
             generation: None,
@@ -204,11 +218,28 @@ impl AppEventSender {
         {
             return;
         }
-        // Record inbound events for high-fidelity session replay.
+        let event = self.stamp_spine_projection(event);
+        // Keep existing history-cell session records; the queue fence is an internal envelope.
         // Avoid double-logging Ops; those are logged at the point of submission.
         if !matches!(event, AppEvent::CodexOp(_)) {
             session_log::log_inbound_app_event(&event);
         }
+        let event = match (self.history_replay_owner, &event) {
+            (
+                Some((thread_id, epoch)),
+                AppEvent::BeginInitialHistoryReplayBuffer
+                | AppEvent::BeginThreadSwitchHistoryReplayBuffer
+                | AppEvent::InsertHistoryCell(_)
+                | AppEvent::EndInitialHistoryReplayBuffer
+                | AppEvent::ConsolidateAgentMessage { .. }
+                | AppEvent::ConsolidateProposedPlan(_),
+            ) => AppEvent::ApplyHistoryReplay {
+                thread_id,
+                epoch,
+                event: Box::new(event),
+            },
+            _ => event,
+        };
         if self.try_send_scoped(event).is_none() {
             tracing::error!("failed to send event: channel closed");
         }
@@ -240,6 +271,88 @@ impl AppEventSender {
             .unwrap_or_else(PoisonError::into_inner)
             .send(event)
             .ok()
+    }
+
+    /// Only this sender and its replay-local clones are stamped. Existing live senders remain
+    /// unscoped, so asynchronous live events are not captured by a synchronous snapshot replay.
+    pub(crate) fn for_history_replay(&self, thread_id: ThreadId) -> Self {
+        let epoch = self
+            .history_replay_epoch
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let mut sender = self.clone();
+        sender.history_replay_owner = Some((thread_id, epoch));
+        sender
+    }
+
+    pub(crate) fn current_history_replay_epoch(&self) -> u64 {
+        self.history_replay_epoch.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn invalidate_history_replay(&self) {
+        self.history_replay_epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn current_spine_projection_epoch(&self, thread_id: ThreadId) -> u64 {
+        self.spine_projection_epochs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&thread_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn stamp_spine_projection(&self, event: AppEvent) -> AppEvent {
+        let projection = match event {
+            AppEvent::UpsertSpineTreeCell { snapshot } => {
+                SpineProjectionEvent::TreeUpdated(snapshot)
+            }
+            AppEvent::UpsertSpineSpawnProgressCell { notification } => {
+                SpineProjectionEvent::SpawnProgressUpdated(notification)
+            }
+            AppEvent::SpineTreeViewChanged { parent_thread_id } => {
+                SpineProjectionEvent::ViewChanged { parent_thread_id }
+            }
+            AppEvent::ClearIncompleteSpineOverlays {
+                parent_thread_id,
+                turn_id,
+            } => SpineProjectionEvent::ClearIncompleteOverlays {
+                parent_thread_id,
+                turn_id,
+            },
+            AppEvent::ClearCompletedTurnSpineOverlays {
+                parent_thread_id,
+                turn_id,
+            } => SpineProjectionEvent::ClearCompletedTurnOverlays {
+                parent_thread_id,
+                turn_id,
+            },
+            AppEvent::InvalidateSpineTreeView { thread_id } => {
+                SpineProjectionEvent::Invalidate { thread_id }
+            }
+            other => return other,
+        };
+        let Some(thread_id) = projection.thread_id() else {
+            return AppEvent::ApplySpineProjection {
+                epoch: 0,
+                event: projection,
+            };
+        };
+        let epoch = if projection.invalidates() {
+            let mut epochs = self
+                .spine_projection_epochs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let epoch = epochs.entry(thread_id).or_default();
+            *epoch = epoch.wrapping_add(1);
+            *epoch
+        } else {
+            self.current_spine_projection_epoch(thread_id)
+        };
+        AppEvent::ApplySpineProjection {
+            epoch,
+            event: projection,
+        }
     }
 
     pub(crate) fn interrupt(&self) {

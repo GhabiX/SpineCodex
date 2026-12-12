@@ -201,6 +201,7 @@ fn activity_summary(item: &ThreadItemPayload) -> Option<String> {
         ThreadItemPayload::ExitedReviewMode { .. } => {
             return Some("Exited review mode".to_string());
         }
+        ThreadItemPayload::SpineTree { .. } => return None,
         ThreadItemPayload::ContextCompaction { .. } => {
             return Some("Compacted context".to_string());
         }

@@ -646,6 +646,7 @@ WHERE thread_id = ?
             | ThreadItemPayload::ImageGeneration(_)
             | ThreadItemPayload::EnteredReviewMode { .. }
             | ThreadItemPayload::ExitedReviewMode { .. }
+            | ThreadItemPayload::SpineTree { .. }
             | ThreadItemPayload::ContextCompaction { .. } => {}
         }
     }
