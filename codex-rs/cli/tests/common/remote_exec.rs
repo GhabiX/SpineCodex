@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use app_test_support::MockResponsesConfig;
+use codex_features::Feature;
 use app_test_support::TestAppServer;
 use app_test_support::create_final_assistant_message_sse_response;
 use codex_app_server_client::DEFAULT_IN_PROCESS_CHANNEL_CAPACITY;
@@ -54,7 +55,8 @@ impl RemoteExecFixture {
             .await;
         configure(
             MockResponsesConfig::new(&model.uri())
-                .with_root_config("features.plugins = false\nanalytics.enabled = false"),
+                .disable_feature(Feature::Plugins)
+                .with_root_config("analytics.enabled = false"),
         )
         .write(server_home)?;
         let server = TestAppServer::builder()

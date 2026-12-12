@@ -198,7 +198,12 @@ impl App {
         } else {
             AppEvent::ResetTranscriptForThreadSwitch
         });
+        let replay_sender = self.app_event_tx.for_history_replay(thread_id);
+        let live_sender = std::mem::replace(&mut self.app_event_tx, replay_sender.clone());
+        self.chat_widget.set_app_event_sender(replay_sender);
         self.replay_thread_snapshot(snapshot, resume_restored_queue);
+        self.app_event_tx = live_sender;
+        self.chat_widget.set_app_event_sender(self.app_event_tx.clone());
         self.app_event_tx
             .send(AppEvent::RestoreBackgroundTerminals(thread_id));
         self.adopt_selected_permission_profile();
@@ -477,6 +482,10 @@ impl App {
                     .map(super::voice_owner::BackgroundVoice),
             };
         }
+        for thread_id in self.spine_feedback_in_flight.keys().copied() {
+            self.chat_widget.set_spine_feedback_in_flight(thread_id, /*in_flight*/ true);
+        }
+        self.refresh_spine_tree_view_for_chat_widget();
         thread_links::defer_parent_input(&mut self.thread_views);
         self.refresh_agent_picker();
     }

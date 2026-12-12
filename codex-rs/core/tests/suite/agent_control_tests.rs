@@ -624,6 +624,7 @@ async fn host_factory_follows_thread_lifecycle() -> anyhow::Result<()> {
     let saved = test.codex.load_history(/*include_archived*/ false).await?;
     let history = InitialHistory::Resumed(ResumedHistory {
         history_revision: None,
+        spine_history: None,
         conversation_id: root_id,
         history: Arc::new(saved.items),
         rollout_path: test.codex.rollout_path(),
@@ -850,6 +851,7 @@ async fn hosted_child_persists_inherited_session_id(
     );
     child.thread.shutdown_and_wait().await?;
     let resumed_history = InitialHistory::Resumed(ResumedHistory {
+                spine_history: None,
         history_revision: history.revision,
         conversation_id: child.thread_id,
         history: Arc::new(history.items),

@@ -192,6 +192,7 @@ impl<'a> SlashInput<'a> {
                 dots_enabled: self.command_flags.dots_enabled,
                 voice_command_enabled: self.command_flags.voice_command_enabled,
                 worktrees_enabled: self.command_flags.worktrees_enabled,
+                spine_tree_enabled: self.command_flags.spine_tree_enabled,
                 windows_degraded_sandbox_active: self.command_flags.allow_elevate_sandbox,
                 side_conversation_active: self.command_flags.side_conversation_active,
             },
@@ -234,6 +235,7 @@ impl ChatComposer {
             dots_enabled: self.dots_enabled,
             voice_command_enabled: self.voice_command_enabled,
             worktrees_enabled: self.worktrees_enabled,
+            spine_tree_enabled: self.spine_tree_enabled,
             allow_elevate_sandbox: self.windows_degraded_sandbox_active,
             side_conversation_active: self.side_conversation_active,
         }

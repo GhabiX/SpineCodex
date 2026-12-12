@@ -663,7 +663,7 @@ pub(crate) async fn run_turn(
                 .instrument(trace_span!("run_turn.prepare_sampling_request_input"))
                 .await;
 
-            let Some((output, notifications)) = run_sampling_request(
+            let Some(SamplingRequestSuccess { output, original_input: notifications }) = run_sampling_request(
                 Arc::clone(&sess),
                 Arc::clone(&step_context),
                 Arc::clone(&turn_context.extension_data),
@@ -2126,8 +2126,9 @@ pub(crate) fn build_prompt(
                 .cloned()
                 .collect()
         } else {
-            step_context.tool_router.model_visible_specs()
+            step_context.tool_router.base_model_visible_specs()
         },
+        spine_tool: step_context.tool_router.spine_model_visible_spec(),
         parallel_tool_calls: true,
         base_instructions: if incremental_tools {
             BaseInstructions {
@@ -2149,6 +2150,7 @@ pub(crate) fn build_prompt(
 /// Keep each attempt's tool attribution tied to the history that produced it.
 struct SamplingInput {
     history: crate::context_manager::ContextManager,
+    input_item_count: usize,
     native_realtime_origin: codex_extension_api::NativeRealtimeOrigin,
 }
 
@@ -2156,7 +2158,9 @@ impl SamplingInput {
     async fn capture(session: &Session, turn: &TurnContext) -> Self {
         let state = session.state.lock().await;
         Self {
-            history: state.clone_history(),
+            history: state.clone_model_context(),
+            // Usage indexes the retained history, which can differ from the projection.
+            input_item_count: state.history.raw_items().len(),
             native_realtime_origin: super::InputOrigin::for_tools(turn),
         }
     }
@@ -2181,7 +2185,7 @@ async fn run_sampling_request(
     input: SamplingInput,
     unfinished_plan_id: &mut Option<String>,
     cancellation_token: CancellationToken,
-) -> CodexResult<Option<(SamplingRequestResult, Vec<String>)>> {
+) -> Result<Option<SamplingRequestSuccess, CodexErr>> {
     let turn_context = Arc::clone(&step_context.turn);
     let preempt = step_context.preempt.clone().unwrap_or_default();
     let _input_watch = if let Some(preempt) = &step_context.preempt {
@@ -2272,9 +2276,9 @@ async fn run_sampling_request(
             .collect::<Vec<_>>();
         let SamplingInput {
             history,
+            input_item_count,
             native_realtime_origin,
         } = input;
-        let input_item_count = history.raw_items().len();
         // A yielded cell retains its issuing attempt, even when the stream retries
         // with the same step extension data.
         let sampling_step_context = Arc::new(StepContext {
@@ -2337,7 +2341,7 @@ async fn run_sampling_request(
         let tool_cancellation = cancellation_token.child_token();
         let result = try_run_sampling_request(
             &mut sampling_request,
-            tool_runtime.clone(),
+            tool_runtime.for_sampling_attempt(),
             Arc::clone(&sess),
             sampling_step_context,
             Arc::clone(&turn_store),
@@ -2358,7 +2362,10 @@ async fn run_sampling_request(
         }
         let err = match result {
             Ok(output) => {
-                return Ok(Some((output, notify_messages)));
+                return Ok(Some(SamplingRequestSuccess {
+                    output,
+                    original_input: notify_messages,
+                }));
             }
             Err(err) => match err.details() {
                 CodexErrorDetails::ContextWindowExceeded => {
@@ -2414,7 +2421,7 @@ async fn run_sampling_request(
         if !ids.is_empty() {
             turn_context
                 .extension_data
-                .insert(rejected_audio::RejectedAudioFileIds(ids));
+                .insert(rejected_audio::RejectedAudioFileIds(ids).clone());
             return Err(err);
         }
         let retry = handle_response_stream_error(
@@ -2434,19 +2441,24 @@ async fn run_sampling_request(
         // Recover typed errors (including filter guidance) before handing queued mail back
         // to the turn loop. Terminal errors and exhausted retries must still propagate.
         if preempt.is_cancelled() || (draining_for_mailbox && matches!(retry, Ok(Ok(())))) {
-            return Ok(Some((
-                SamplingRequestResult {
+            return Ok(Some(SamplingRequestSuccess {
+                output: SamplingRequestResult {
                     needs_follow_up: true,
                     worker_self_stop: false,
                     mailbox_preempted: draining_for_mailbox,
                     last_agent_message: AssistantMessages::default(),
                 },
-                notify_messages,
-            )));
+                original_input: notify_messages,
+            }));
         }
         retry??;
         turn_context.turn_timing_state.record_sampling_retry();
     }
+}
+
+struct SamplingRequestSuccess {
+    output: SamplingRequestResult,
+    original_input: Vec<String>,
 }
 
 pub(super) enum PreparedToolRecommendations {
@@ -2917,7 +2929,9 @@ pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<RealtimeEventTex
         | EventMsg::CollabCloseEnd(_)
         | EventMsg::CollabResumeBegin(_)
         | EventMsg::CollabResumeEnd(_)
-        | EventMsg::SubAgentActivity(_) => None,
+        | EventMsg::SubAgentActivity(_)
+        | EventMsg::SpineTreeUpdate(_)
+        | EventMsg::SpineSpawnProgress(_) => None,
     }
 }
 
@@ -3332,6 +3346,10 @@ async fn try_run_sampling_request(
     let mut pending_assessment: Option<codex_api::GuardianAssessment> = None;
     let mut response_completed = false;
     let mut includes_reasoning = step_context.settings.model_info.use_responses_lite;
+    let mut spine_sampling_attempt = sess
+        .begin_spine_sampling(&prompt.input)
+        .await
+        .map_err(|error| CodexErr::Fatal(error.to_string()))?;
     let accept_actor_assessments = turn_context.config.guardian_model_provider.is_none();
     let prompt = Arc::new(prompt);
     let mut resampling = crate::guardian::ResponseResampling::new(&sess, &prompt);
@@ -3404,6 +3422,7 @@ async fn try_run_sampling_request(
         Box<dyn ToolArgumentDiffConsumer>,
     )> = None;
     let mut should_emit_token_count = false;
+    let mut confirmed_input_tokens = None;
     const MAX_ANALYTICS_TOOL_CALL_IDS_PER_RESPONSE: usize = 256;
     let mut analytics_tool_call_ids = Vec::new();
     let reasoning_effort = step_context
@@ -3943,6 +3962,7 @@ async fn try_run_sampling_request(
                 sess.state.lock().await.last_sampling_cot_removed =
                     reasoning_removals.as_ref().map(|counts| !counts.is_empty());
                 response_completed = true;
+                confirmed_input_tokens = token_usage.as_ref().map(|usage| usage.input_tokens);
                 sess.services
                     .analytics_events_client
                     .track_code_mode_tool_call(
@@ -4170,6 +4190,7 @@ async fn try_run_sampling_request(
     }
     drop(stream);
     drop(sampling_span);
+    tool_runtime.finish_response_group();
     drop(sampling_timing_guard);
     flush_assistant_text_segments_all(
         &sess,
@@ -4200,6 +4221,24 @@ async fn try_run_sampling_request(
             tool_cancellation,
         )
         .await;
+    }
+
+    let terminal = if cancellation_token.is_cancelled() {
+        spine_core::host::SamplingTerminal::Cancelled
+    } else if outcome.is_ok() {
+        spine_core::host::SamplingTerminal::Completed
+    } else {
+        spine_core::host::SamplingTerminal::Failed
+    };
+    if let Some(attempt) = spine_sampling_attempt.take()
+        && let Err(error) = sess
+            .finish_spine_sampling_with_input_tokens(attempt, terminal, confirmed_input_tokens)
+            .await
+    {
+        let reason = error.to_string();
+        sess.latch_spine_durability_fault(reason.clone());
+        tracing::error!(%reason, "failed to commit canonical Spine sampling");
+        return Err(CodexErr::Fatal(reason));
     }
 
     if should_emit_token_count {

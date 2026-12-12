@@ -16,6 +16,7 @@ use std::sync::Arc;
 use super::ThreadView;
 use super::view_history::HistoryOutput;
 use super::view_history::HistoryPrint;
+use super::resize_reflow::is_automatic_spine_tree_history;
 use crate::app_event::ConsolidationScrollbackReflow;
 use crate::history_cell;
 use crate::history_cell::HistoryCell;
@@ -163,6 +164,7 @@ impl ThreadView {
         let start = range.start;
         let end = start + fragments;
         if start < end {
+            let had_trailing_spine_history = self.transcript_cells.get(end).is_some_and(is_automatic_spine_tree_history);
             tracing::debug!(
                 "ConsolidateAgentMessage: replacing cells [{start}..{end}] with AgentMarkdownCell"
             );
@@ -194,9 +196,12 @@ impl ThreadView {
                 );
             }
             self.transcript_cells.splice(start..end, [consolidated]);
+            if had_trailing_spine_history {
+                scrollback_reflow = ConsolidationScrollbackReflow::Required;
+            }
         } else {
             tracing::debug!(
-                "ConsolidateAgentMessage: no cells to consolidate(start={start}, end={end})",
+                "ConsolidateAgentMessage: no finalized stream cells at transcript tail(end={end})",
             );
             if scrollback_reflow != ConsolidationScrollbackReflow::Preserve {
                 return Some(ConsolidationScrollbackReflow::IfResizeReflowRan);

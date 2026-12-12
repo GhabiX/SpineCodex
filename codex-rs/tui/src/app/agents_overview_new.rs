@@ -57,6 +57,7 @@ impl App {
                     tui,
                     StartupDraftInitialScreen::Composer,
                     StartupDraftSessionAction::NewWhileRunning,
+                    crate::product_brand::ProductBrand::from_config(self.chat_widget.config_ref()),
                 ))
             });
         draft.apply_settings(

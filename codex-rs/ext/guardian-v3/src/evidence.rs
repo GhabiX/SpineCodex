@@ -385,6 +385,8 @@ fn review_original(
         }
         RolloutItem::RetainedContext(RetainedContextEvent::AcceptedFileAudio { .. })
         | RolloutItem::DynamicToolsUpdated { .. }
+        | RolloutItem::SpineSamplingStarted(_)
+        | RolloutItem::SpineTransition(_)
         | RolloutItem::InterAgentCommunication(_)
         | RolloutItem::InterAgentCommunicationMetadata { .. }
         | RolloutItem::Compacted(_)

@@ -143,6 +143,7 @@ async fn persisted_default_loads_and_renders_without_animation() -> anyhow::Resu
             "Reading the terminal output",
         )
         .unwrap(),
+        /*header_is_reasoning*/ true,
     );
     let mut timer = StatusTimer::default();
     timer.pause_at(std::time::Instant::now());

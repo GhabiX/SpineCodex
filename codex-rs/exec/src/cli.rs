@@ -13,7 +13,7 @@ use std::path::PathBuf;
     version,
     mut_arg("cloud", |arg| arg.global(true)),
     mut_arg("cloud_env", |arg| arg.global(true)),
-    override_usage = "codex exec [OPTIONS] [PROMPT]\n       codex exec [OPTIONS] <COMMAND> [ARGS]"
+    override_usage = "spine-codex exec [OPTIONS] [PROMPT]\n       spine-codex exec [OPTIONS] <COMMAND> [ARGS]"
 )]
 pub struct Cli {
     /// Action to perform. If omitted, runs a new non-interactive session.

@@ -1260,6 +1260,7 @@ async fn required_windows_sandbox_setup_defers_configured_initial_prompt() {
         reasoning_effort: None,
         collaboration_mode: None,
         message_history: None,
+        spine_feedback_enabled: Some(false),
         network_proxy: None,
         rollout_path: Some(PathBuf::new()),
     });
@@ -1714,6 +1715,7 @@ async fn permissions_selection_marks_auto_review_current_after_session_configure
         reasoning_effort: None,
         collaboration_mode: None,
         message_history: None,
+        spine_feedback_enabled: Some(false),
         network_proxy: None,
         rollout_path: Some(PathBuf::new()),
     });
@@ -1772,6 +1774,7 @@ async fn permissions_selection_marks_auto_review_current_with_custom_workspace_w
         reasoning_effort: None,
         collaboration_mode: None,
         message_history: None,
+        spine_feedback_enabled: Some(false),
         network_proxy: None,
         rollout_path: Some(PathBuf::new()),
     });

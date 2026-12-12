@@ -1078,11 +1078,17 @@ async fn mcp_server_status_list_returns_raw_server_and_tool_names(plugin: bool) 
     let codex_home = TempDir::new()?;
     let endpoint = format!("{mcp_server_url}/mcp?mode=view");
     let http_config = if plugin {
-        "[features]\nplugins = true\n".to_string()
+        String::new()
     } else {
         format!("[mcp_servers.some-server]\nurl = {endpoint:?}\n")
     };
-    mock_responses_config(&server.uri())
+    let config = mock_responses_config(&server.uri());
+    let config = if plugin {
+        config.enable_feature(Feature::Plugins)
+    } else {
+        config
+    };
+    config
         .with_extra_config(&format!(
             "{http_config}[mcp_servers.broken-server]\ncommand = {}",
             toml::Value::String(

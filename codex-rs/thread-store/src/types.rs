@@ -230,6 +230,9 @@ pub enum ForkBoundary {
     ThroughTurn(String),
     /// Inherit history preceding the original visible occurrence of this turn.
     BeforeTurn(String),
+    /// Inherit through the latest Spine sampling boundary that has not committed.
+    #[doc(hidden)]
+    ThroughLatestSpineSamplingStarted,
 }
 
 /// Parameters for freezing the source history used to initialize a fork.
@@ -264,6 +267,8 @@ pub struct PreparedFork {
     pub last_inherited_turn_id: Option<String>,
     /// Bounded model context selected by the requested fork boundary.
     pub model_context: Arc<Vec<RolloutItem>>,
+    /// Complete logical rollout prefix for callers that must replay canonical records.
+    pub complete_history: Option<Arc<Vec<RolloutItem>>>,
     /// Opening preview from the frozen transcript when compaction omitted it from model context.
     pub preview_before_compaction: Option<String>,
     /// Prevents the source thread from being deleted until the child's history reference is
@@ -280,6 +285,7 @@ impl PreparedFork {
         source_thread_id: ThreadId,
         history_base: Option<HistoryPosition>,
         model_context: Arc<Vec<RolloutItem>>,
+        complete_history: Option<Arc<Vec<RolloutItem>>>,
         source_reservation: impl std::fmt::Debug + Send + 'static,
     ) -> Self {
         Self {
@@ -287,6 +293,7 @@ impl PreparedFork {
             history_base,
             last_inherited_turn_id: None,
             model_context,
+            complete_history,
             preview_before_compaction: None,
             _source_reservation: Some(Box::new(source_reservation)),
         }
@@ -304,6 +311,7 @@ impl PreparedFork {
             history_base,
             last_inherited_turn_id: None,
             model_context,
+            complete_history: None,
             preview_before_compaction: None,
             _source_reservation: None,
         }
