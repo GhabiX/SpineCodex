@@ -4619,6 +4619,7 @@ async fn explicit_recovery_dispatches_the_committed_handoff_on_its_receiving_tur
                 conversation_id: thread_id,
                 history: Arc::new(context.items),
                 history_revision: context.revision,
+                spine_history: None,
                 rollout_path: path,
             }),
             auth_manager_from_auth(CodexAuth::from_api_key("dummy")),

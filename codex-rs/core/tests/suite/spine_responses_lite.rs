@@ -672,6 +672,7 @@ async fn feature_off_same_named_namespace_stays_in_the_base_tools_item(
                     "properties": {},
                     "additionalProperties": false,
                 }),
+                output_schema: None,
                 defer_loading: false,
             },
         )],

@@ -467,6 +467,7 @@ async fn restart_tool_audio_thread(
                 history_revision: None,
                 conversation_id: stored.thread_id,
                 history: Arc::new(stored.items),
+                spine_history: None,
                 rollout_path,
             }),
             restarted.thread_manager.auth_manager(),

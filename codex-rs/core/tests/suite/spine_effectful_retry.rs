@@ -313,12 +313,17 @@ printf '%s\n' "${@: -1}" >> "${payload_path}""#,
         memory_fragments,
         vec!["<spine_memory node_id=\"1.1\">\nclosed child memory\n</spine_memory>"]
     );
-    assert_eq!(
-        notify_payloads
-            .last()
-            .context("missing final legacy notify payload")?["input-messages"],
-        json!(user_messages(failed_input))
-    );
+    assert_eq!(notify_payloads.len(), 2);
+    let opened = notify_payloads
+        .iter()
+        .find(|event| event["last-assistant-message"] == "child ready")
+        .context("missing initial legacy notify payload")?;
+    let closed = notify_payloads
+        .iter()
+        .find(|event| event["last-assistant-message"] == "done")
+        .context("missing final legacy notify payload")?;
+    assert_ne!(opened["turn-id"], closed["turn-id"]);
+    assert_eq!(closed["input-messages"], json!(user_messages(failed_input)));
 
     let records = load_sampling_records(&test)?;
     let commits = sampling_commits(&records);
