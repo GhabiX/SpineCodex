@@ -505,6 +505,7 @@ async fn unified_exec_begin_restores_status_indicator_after_preamble() {
 #[tokio::test]
 async fn unified_exec_begin_restores_working_status_snapshot() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_feature_enabled(Feature::SpineJit, /*enabled*/ false);
 
     chat.on_task_started();
     chat.on_agent_message_delta("Preamble line\n".to_string());

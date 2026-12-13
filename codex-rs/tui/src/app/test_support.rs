@@ -16,6 +16,14 @@ pub(crate) use super::cloud_switch_wait::ClipboardHandoff;
 pub(crate) use super::cloud_switch_wait::wait_for_cloud_switch;
 
 impl App {
+    /// Native status snapshots pin the literal "Working" label instead of a per-turn verb.
+    pub(super) fn use_native_working_status(&mut self) -> Result<()> {
+        self.config.features.disable(Feature::SpineJit)?;
+        self.chat_widget
+            .set_feature_enabled(Feature::SpineJit, /*enabled*/ false);
+        Ok(())
+    }
+
     pub(super) fn handle_consolidate_agent_message(
         &mut self,
         tui: &mut tui::Tui,

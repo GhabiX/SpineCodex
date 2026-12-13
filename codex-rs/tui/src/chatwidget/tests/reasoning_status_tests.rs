@@ -135,6 +135,7 @@ async fn reasoning_status_accepts_bold_text_with_a_plain_suffix() {
 #[tokio::test]
 async fn reasoning_status_tracks_items_and_restores_after_tool_activity() {
     let (mut chat, _rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_feature_enabled(Feature::SpineJit, /*enabled*/ false);
     chat.on_task_started();
     let mut headers = Vec::new();
     let capture = |chat: &ChatWidget, headers: &mut Vec<String>| {

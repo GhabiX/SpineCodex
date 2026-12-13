@@ -8,4 +8,4 @@ expression: "format!(\"{composer}\\n\\n{exit}\")"
   ← for agents · ? for shortcuts
 
 To continue this session, run:
-  codex resume CHILD_ID
+  spine-codex resume CHILD_ID

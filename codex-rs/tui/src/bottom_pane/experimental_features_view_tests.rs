@@ -340,11 +340,22 @@ fn capacity_is_clamped_and_adjusted_as_total_threads() {
 }
 
 #[test]
-fn closing_emits_feature_flag_and_capacity_together() {
+fn cancelling_discards_spine_spawn_capacity_and_flag() {
+    let (mut view, mut rx) = view_with_capacity(/*max_threads*/ 5);
+    view.increment_selected_capacity();
+    view.toggle_selected();
+
+    assert_eq!(view.on_ctrl_c(), CancellationEvent::Handled);
+    assert!(view.is_complete());
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn accepting_saves_feature_flag_and_capacity_together() {
     let (mut view, mut rx) = view_with_capacity(/*max_threads*/ 5);
 
     view.toggle_selected();
-    assert_eq!(view.on_ctrl_c(), CancellationEvent::Handled);
+    view.handle_key_event(KeyEvent::from(KeyCode::Enter));
     assert!(matches!(
         rx.try_recv(),
         Ok(AppEvent::UpdateFeatureFlags {

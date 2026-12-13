@@ -249,7 +249,7 @@ async fn prompt_edit_reverts_buffered_turn_and_preserves_attachments() -> Result
         filename_ts,
         "2025-01-05T12:00:00Z",
         "unused preview",
-        Some("test-provider"),
+        Some(&config.model_provider_id),
         /*git_info*/ None,
     )
     .expect("materialized rollout should be created");
@@ -440,7 +440,7 @@ async fn prompt_edit_before_first_prompt_reverts_current_thread() -> Result<()> 
         "2025-01-05T12-00-00",
         "2025-01-05T12:00:00Z",
         "first prompt",
-        Some("test-provider"),
+        Some(&config.model_provider_id),
         /*git_info*/ None,
     )
     .expect("materialized rollout should be created");
@@ -3719,11 +3719,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
                 format!("{composer}\n\n{exit}")
             );
             let saved_message = format!("Saved work from child-{index}");
-            while let Ok(event) = app_event_rx.try_recv() {
-                if let AppEvent::InsertHistoryCell(cell) = event {
-                    app.transcript_cells.push(Arc::from(cell));
-                }
-            }
+            drain_app_events(&mut app, &mut tui, &mut app_server, &mut app_event_rx).await?;
             assert!(
                 app.render_transcript_lines_for_reflow(/*width*/ 80)
                     .lines
@@ -3733,6 +3729,8 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
             app.select_agent_thread(&mut tui, &mut app_server, root_thread_id)
                 .await?;
             app_server.thread_unsubscribe(child_thread_id).await?;
+            // The test explicitly released this subscription. Do not reuse its resident view.
+            app.invalidate_thread_view(app.thread_view_key(child_thread_id));
             let closed = tokio::time::timeout(Duration::from_secs(/*secs*/ 5), async {
                 while let Some(event) = app_server.next_event().await {
                     if matches!(&event.event,
@@ -3757,11 +3755,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
                 app_server.thread_read(child_thread_id, /*include_turns*/ false).await?.status,
                 codex_app_server_protocol::ThreadStatus::NotLoaded
             ));
-            while let Ok(event) = app_event_rx.try_recv() {
-                if let AppEvent::InsertHistoryCell(cell) = event {
-                    app.transcript_cells.push(Arc::from(cell));
-                }
-            }
+            drain_app_events(&mut app, &mut tui, &mut app_server, &mut app_event_rx).await?;
             assert!(
                 app.render_transcript_lines_for_reflow(/*width*/ 80)
                     .lines
@@ -4796,7 +4790,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         config.codex_home.join("config.toml"),
         // Each thread reloads this footer. Omit the platform-specific working directory.
         format!(
-            "openai_base_url = '{}/v1'\ndefault_permissions = ':workspace'\n[permissions.side-reader]\nextends = ':read-only'\n[tui]\nstatus_line = ['model-with-reasoning']",
+            "openai_base_url = '{}/v1'\ndefault_permissions = ':workspace'\n[permissions.side-reader]\nextends = ':read-only'\n[features]\nspine_jit = false\n[tui]\nstatus_line = ['model-with-reasoning']",
             model.uri()
         ),
     )?;
