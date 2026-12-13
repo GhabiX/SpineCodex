@@ -272,7 +272,7 @@ impl AudioTrim {
         }
         let mut items = history.annotated_items().to_vec();
         apply_edits(&mut items, self.edits);
-        if !install_checkpoint(sess, step, history, items).await {
+        if !install_checkpoint(sess, step, history, items).await? {
             return Ok(false);
         }
         if let PostCompactHookOutcome::Stopped =
@@ -291,7 +291,7 @@ pub(crate) async fn install_checkpoint(
     step: &StepContext,
     snapshot: &ContextManager,
     items: Vec<ResponseItemEnvelope>,
-) -> bool {
+) -> CodexResult<bool> {
     let turn = &step.turn;
     let item = TurnItem::ContextCompaction(ContextCompactionItem::new());
     let installation = CompactedHistoryInstallation::AudioBudget {
@@ -308,10 +308,11 @@ pub(crate) async fn install_checkpoint(
             installation,
         )
         .await
+        .map_err(|error| CodexErr::Fatal(error.to_string()))?
     {
-        return false;
+        return Ok(false);
     }
     sess.recompute_token_usage(turn).await;
     sess.emit_turn_item_completed(turn, item).await;
-    true
+    Ok(true)
 }

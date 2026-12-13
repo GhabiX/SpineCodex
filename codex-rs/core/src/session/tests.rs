@@ -4583,8 +4583,8 @@ async fn native_replay_rollback_drops_last_turn_from_history() {
     };
     assert!(resumed.history.iter().any(|item| {
         matches!(
-            item,
-            RolloutItem::EventMsg(EventMsg::ThreadRolledBack(rollback))
+            item.event_msg(),
+            Some(EventMsg::ThreadRolledBack(rollback))
             if rollback.num_turns == 1
         )
     }));
@@ -4646,6 +4646,7 @@ async fn native_replay_rollback_recomputes_previous_turn_settings_and_reference_
     sess.persist_rollout_items(&[
         RolloutItem::EventMsg(EventMsg::TurnStarted(
             codex_protocol::protocol::TurnStartedEvent {
+                client_turn_id: None,
                 root_turn_id: None,
                 turn_attribution: None,
                 turn_id: first_turn_id.clone(),
@@ -4669,6 +4670,7 @@ async fn native_replay_rollback_recomputes_previous_turn_settings_and_reference_
         RolloutItem::ResponseItem(turn_one_user.clone().into()),
         RolloutItem::ResponseItem(turn_one_assistant.clone().into()),
         RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
+            client_turn_id: None,
             root_turn_id: None,
             turn_id: first_turn_id,
             started_at: None,
@@ -4680,6 +4682,7 @@ async fn native_replay_rollback_recomputes_previous_turn_settings_and_reference_
         })),
         RolloutItem::EventMsg(EventMsg::TurnStarted(
             codex_protocol::protocol::TurnStartedEvent {
+                client_turn_id: None,
                 root_turn_id: None,
                 turn_attribution: None,
                 turn_id: rolled_back_turn_id.clone(),
@@ -4703,6 +4706,7 @@ async fn native_replay_rollback_recomputes_previous_turn_settings_and_reference_
         RolloutItem::ResponseItem(turn_two_user.into()),
         RolloutItem::ResponseItem(turn_two_assistant.into()),
         RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
+            client_turn_id: None,
             root_turn_id: None,
             turn_id: rolled_back_turn_id,
             started_at: None,
@@ -4776,6 +4780,7 @@ async fn native_replay_rollback_restores_compaction_window_and_cleared_reference
     sess.persist_rollout_items(&[
         RolloutItem::EventMsg(EventMsg::TurnStarted(
             codex_protocol::protocol::TurnStartedEvent {
+                client_turn_id: None,
                 root_turn_id: None,
                 turn_attribution: None,
                 turn_id: first_turn_id.clone(),
@@ -4797,6 +4802,7 @@ async fn native_replay_rollback_restores_compaction_window_and_cleared_reference
         RolloutItem::ResponseItem(user_message("turn 1 user").into()),
         RolloutItem::ResponseItem(assistant_message("turn 1 assistant").into()),
         RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
+            client_turn_id: None,
             root_turn_id: None,
             turn_id: first_turn_id,
             started_at: None,
@@ -4808,6 +4814,7 @@ async fn native_replay_rollback_restores_compaction_window_and_cleared_reference
         })),
         RolloutItem::EventMsg(EventMsg::TurnStarted(
             codex_protocol::protocol::TurnStartedEvent {
+                client_turn_id: None,
                 root_turn_id: None,
                 turn_attribution: None,
                 turn_id: compact_turn_id.clone(),
@@ -4838,6 +4845,7 @@ async fn native_replay_rollback_restores_compaction_window_and_cleared_reference
             latest_token_usage_record: None,
         })),
         RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
+            client_turn_id: None,
             root_turn_id: None,
             turn_id: compact_turn_id,
             started_at: None,
@@ -4849,6 +4857,7 @@ async fn native_replay_rollback_restores_compaction_window_and_cleared_reference
         })),
         RolloutItem::EventMsg(EventMsg::TurnStarted(
             codex_protocol::protocol::TurnStartedEvent {
+                client_turn_id: None,
                 root_turn_id: None,
                 turn_attribution: None,
                 turn_id: rolled_back_turn_id.clone(),
@@ -4875,6 +4884,7 @@ async fn native_replay_rollback_restores_compaction_window_and_cleared_reference
         RolloutItem::ResponseItem(user_message("turn 2 user").into()),
         RolloutItem::ResponseItem(assistant_message("turn 2 assistant").into()),
         RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
+            client_turn_id: None,
             root_turn_id: None,
             turn_id: rolled_back_turn_id,
             started_at: None,
@@ -4933,6 +4943,7 @@ async fn native_replay_rollback_persisted_markers_replay_cumulatively() {
     sess.persist_rollout_items(&[
         RolloutItem::EventMsg(EventMsg::TurnStarted(
             codex_protocol::protocol::TurnStartedEvent {
+                client_turn_id: None,
                 root_turn_id: None,
                 turn_attribution: None,
                 turn_id: "turn-1".to_string(),
@@ -4954,6 +4965,7 @@ async fn native_replay_rollback_persisted_markers_replay_cumulatively() {
         RolloutItem::ResponseItem(user_message("turn 1 user").into()),
         RolloutItem::ResponseItem(assistant_message("turn 1 assistant").into()),
         RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
+            client_turn_id: None,
             root_turn_id: None,
             turn_id: "turn-1".to_string(),
             started_at: None,
@@ -4965,6 +4977,7 @@ async fn native_replay_rollback_persisted_markers_replay_cumulatively() {
         })),
         RolloutItem::EventMsg(EventMsg::TurnStarted(
             codex_protocol::protocol::TurnStartedEvent {
+                client_turn_id: None,
                 root_turn_id: None,
                 turn_attribution: None,
                 turn_id: "turn-2".to_string(),
@@ -4986,6 +4999,7 @@ async fn native_replay_rollback_persisted_markers_replay_cumulatively() {
         RolloutItem::ResponseItem(user_message("turn 2 user").into()),
         RolloutItem::ResponseItem(assistant_message("turn 2 assistant").into()),
         RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
+            client_turn_id: None,
             root_turn_id: None,
             turn_id: "turn-2".to_string(),
             started_at: None,
@@ -4997,6 +5011,7 @@ async fn native_replay_rollback_persisted_markers_replay_cumulatively() {
         })),
         RolloutItem::EventMsg(EventMsg::TurnStarted(
             codex_protocol::protocol::TurnStartedEvent {
+                client_turn_id: None,
                 root_turn_id: None,
                 turn_attribution: None,
                 turn_id: "turn-3".to_string(),
@@ -5018,6 +5033,7 @@ async fn native_replay_rollback_persisted_markers_replay_cumulatively() {
         RolloutItem::ResponseItem(user_message("turn 3 user").into()),
         RolloutItem::ResponseItem(assistant_message("turn 3 assistant").into()),
         RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
+            client_turn_id: None,
             root_turn_id: None,
             turn_id: "turn-3".to_string(),
             started_at: None,
@@ -5050,7 +5066,7 @@ async fn native_replay_rollback_persisted_markers_replay_cumulatively() {
     let rollback_markers = resumed
         .history
         .iter()
-        .filter(|item| matches!(item, RolloutItem::EventMsg(EventMsg::ThreadRolledBack(_))))
+        .filter(|item| matches!(item.event_msg(), Some(EventMsg::ThreadRolledBack(_))))
         .count();
     assert_eq!(rollback_markers, 2);
 }
@@ -6620,7 +6636,7 @@ async fn settings_checkpoint_waits_for_accepted_settings_persistence() {
     assert_ne!(committed, restored);
     drop(refresh_guard);
     update.await.expect("accepted settings update");
-    checkpoint.await;
+    assert!(checkpoint.await.expect("install compacted history"));
     settings_checkpoint
         .await
         .expect("checkpoint current settings");
@@ -6891,6 +6907,7 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
     let checkpoint_only = |conversation_id| {
         InitialHistory::Resumed(ResumedHistory {
             history_revision: None,
+            spine_history: None,
             conversation_id,
             history: Arc::new(vec![RolloutItem::Compacted(compacted.clone())]),
             rollout_path: None,
@@ -14970,7 +14987,7 @@ async fn prefix_compaction_preserves_live_suffix_and_rejects_stale_generation() 
                     turn.to_turn_context_item(),
                     WorldStateSnapshot::default(),
                     Default::default(),
-                    CompactedHistoryInstallation::Prefix {
+                    CompactedHistoryInstallation::Prefix(PrefixCompactionInstallation {
                         reset_world_state_sections: Vec::new(),
                         prefix: CompactionPrefix {
                             generation: prefix.generation + u64::from(stale),
@@ -14983,7 +15000,7 @@ async fn prefix_compaction_preserves_live_suffix_and_rejects_stale_generation() 
                         reviewer_compaction_hash: None,
                         turn_context: &turn,
                         started_item: None,
-                    },
+                    }),
                 )
                 .await?;
             assert_eq!(installed, !stale);
@@ -15118,7 +15135,7 @@ async fn spine_prefix_compaction_uses_projected_suffix_atomically(
             turn.to_turn_context_item(),
             WorldStateSnapshot::default(),
             Default::default(),
-            CompactedHistoryInstallation::Prefix {
+            CompactedHistoryInstallation::Prefix(PrefixCompactionInstallation {
                 reset_world_state_sections: Vec::new(),
                 prefix,
                 prefix_context: Vec::new(),
@@ -15128,7 +15145,7 @@ async fn spine_prefix_compaction_uses_projected_suffix_atomically(
                 reviewer_compaction_hash: None,
                 turn_context: &turn,
                 started_item: None,
-            },
+            }),
         )
         .await;
     if rewrite_prefix || fail_checkpoint {
@@ -15230,12 +15247,12 @@ async fn local_compaction_token_budget_matches_checkpoint_and_live_window(
     // Exercise the actual local compaction path, not a test-built replacement.
     crate::compact::run_compact_task(
         Arc::clone(&session),
-        step,
+        Arc::clone(&step),
         Arc::new(world),
-        vec![UserInput::Text {
+        vec![ResolvedUserInput::from_client(UserInput::Text {
             text: "summarize".to_string(),
             text_elements: Vec::new(),
-        }],
+        })],
     )
     .await?;
     assert_eq!(request.requests().len(), 1);
@@ -15276,9 +15293,8 @@ async fn local_compaction_token_budget_matches_checkpoint_and_live_window(
     // Compare the full multipart message rendered from the installed IDs.
     let expected_context = crate::context::TokenBudgetContext::new(
         AgentPath::root(),
-        window.first_window_id,
-        window.previous_window_id,
-        window.window_id,
+        window,
+        step.token_budget.as_ref(),
     );
     let expected_kind = expected_context.content_kind();
     let mut expected = expected_context.render_with_hints(Vec::new());

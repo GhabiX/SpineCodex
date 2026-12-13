@@ -1112,6 +1112,68 @@ async fn subscribe_status_updates_on_shutdown() {
 }
 
 #[tokio::test]
+async fn spine_spawn_subtree_shutdown_stops_replacement_runtime() -> anyhow::Result<()> {
+    let (_home, mut config) = test_config().await;
+    config.ephemeral = true;
+    let manager = ThreadManager::with_models_provider_and_home_for_tests(
+        CodexAuth::from_api_key("dummy"),
+        config.model_provider.clone(),
+        config.codex_home.to_path_buf(),
+        Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
+    );
+    let original = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await?;
+    let thread_id = original.thread_id;
+    let control = original
+        .thread
+        .session
+        .services
+        .local_agent_runtime
+        .control(original.thread.session.session_id());
+
+    let roots = [thread_id];
+    let shutdown = control.shutdown_spine_spawn_subtrees(&roots);
+    tokio::pin!(shutdown);
+    let block_original_shutdown = original.thread.session.active_turn.lock().await;
+    assert!(futures::poll!(&mut shutdown).is_pending());
+    assert!(
+        manager
+            .captured_ops()
+            .iter()
+            .any(|(id, op)| *id == thread_id && matches!(op, Op::Shutdown))
+    );
+    manager
+        .remove_thread_if_matches(&thread_id, &original.thread)
+        .await
+        .expect("unload the original runtime");
+    let replacement = manager
+        .start_thread(StartThreadOptions {
+            initial_history: InitialHistory::Resumed(ResumedHistory {
+                history_revision: None,
+                spine_history: None,
+                conversation_id: thread_id,
+                history: Arc::new(Vec::new()),
+                rollout_path: None,
+            }),
+            ..StartThreadOptions::new(config)
+        })
+        .await?;
+    assert_eq!(replacement.thread_id, thread_id);
+    drop(block_original_shutdown);
+
+    timeout(Duration::from_secs(5), shutdown).await??;
+    assert_eq!(original.thread.agent_status().await, AgentStatus::Shutdown);
+    assert_eq!(
+        replacement.thread.agent_status().await,
+        AgentStatus::Shutdown,
+        "subtree shutdown must stop the replacement instead of detaching it"
+    );
+    assert_thread_not_loaded(&manager, thread_id).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn send_input_submits_user_message() {
     let harness = AgentControlHarness::new().await;
     let (thread_id, thread) = harness.start_thread().await;
@@ -2548,6 +2610,7 @@ async fn hosted_child_reuses_live_ephemeral_mapping_on_resume() -> anyhow::Resul
             child_config,
             InitialHistory::Resumed(ResumedHistory {
                 history_revision: history.revision,
+                spine_history: None,
                 conversation_id: thread_id,
                 history: Arc::new(history.items),
                 rollout_path,

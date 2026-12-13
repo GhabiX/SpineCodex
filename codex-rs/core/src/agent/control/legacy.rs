@@ -96,11 +96,12 @@ impl LocalAgentControl {
                 }
                 if !matches!(thread.agent_status().await, AgentStatus::Shutdown)
                     && let Err(error) = state
-                        .send_op(
-                            agent_id,
+                        .send_pinned_op(
+                            &thread,
                             Op::Shutdown {},
                             /*parent_turn_id*/ None,
                             /*root_turn_id*/ None,
+                            /*residency_guard*/ None,
                             /*message_delivery*/ None,
                         )
                         .await
@@ -108,6 +109,7 @@ impl LocalAgentControl {
                     failures.push(error.to_string());
                 }
                 thread.wait_until_terminated().await;
+                let _ = state.remove_thread_if_matches(&agent_id, &thread).await;
             }
             Err(error)
                 if matches!(
@@ -116,18 +118,11 @@ impl LocalAgentControl {
                 ) => {}
             Err(error) => failures.push(error.to_string()),
         }
-        let _ = state.remove_thread(&agent_id).await;
-        self.forget_v2_residency(agent_id);
-        if let Some(agent_path) = self
-            .runtime
-            .registry
-            .agent_metadata_for_thread(agent_id)
-            .and_then(|metadata| metadata.agent_path)
-        {
-            self.release_execution_reservation(&agent_path);
+        let threads = state.threads.read().await;
+        if !threads.contains_key(&agent_id) {
+            self.runtime.forget_v2_residency(agent_id);
+            self.release_agent_registration(agent_id);
         }
-        self.runtime.registry.release_spawned_thread(agent_id);
-        self.runtime.mailboxes.remove(agent_id);
         if failures.is_empty() {
             Ok(())
         } else {

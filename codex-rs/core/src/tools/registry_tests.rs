@@ -1478,6 +1478,7 @@ async fn intercepted_patch_hook_cancellation_reports_execution_outcome(
     let router = Arc::new(crate::tools::router::ToolRouter::from_parts(
         ToolRegistry::with_handler_for_test(handler),
         Vec::new(),
+        /*spine_model_visible_spec*/ None,
         codex_protocol::openai_models::ToolMode::Direct,
         BTreeMap::new(),
         /*exec_definitions*/ None,

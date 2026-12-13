@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use crate::codex_thread::resolve_client_inputs;
 use codex_protocol::AgentPath;
 use codex_protocol::ThreadId;
 use codex_protocol::error::Result as CodexResult;
@@ -43,14 +44,10 @@ impl LocalAgentControl {
         input: Vec<UserInput>,
         start_options: TurnStartOptions,
     ) -> CodexResult<String> {
-        let _state = match self.runtime.upgrade() {
-            Ok(state) => state,
-            Err(error) => {
-                self.release_execution_reservation(agent_path);
-                return Err(error);
-            }
+        let result = match resolve_client_inputs(input).await {
+            Ok(input) => self.send_input(thread_id, input, start_options).await,
+            Err(error) => Err(error),
         };
-        let result = self.send_input(thread_id, input, start_options).await;
         if result.is_err() {
             self.release_execution_reservation(agent_path);
         }

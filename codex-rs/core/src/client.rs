@@ -1285,13 +1285,13 @@ impl ModelClient {
         // Native prefixes remain thread-scoped. Spine forks share a cache namespace
         // only when the request carries Spine tools and an explicit cache affinity.
         let prompt_cache_key = self.prompt_cache_key(responses_metadata);
-        let thread_id = self.state.thread_id.to_string();
-        let prefix_key = if prompt.spine_tool.is_some() {
-            prompt_cache_key.as_deref().unwrap_or(&thread_id)
+        let request_ids = if prompt.spine_tool.is_some()
+            && let Some(key) = prompt_cache_key.as_deref()
+        {
+            self.state.context_ids.request_ids_for_key(key)
         } else {
-            &thread_id
+            self.state.context_ids.request_ids(self.state.thread_id)
         };
-        let request_ids = self.state.context_ids.request_ids(prefix_key);
         let mut prefix = Vec::new();
         let replay_tool = responses_metadata.guardian_replay_tool.as_deref();
         if replay_tool.is_some() && !is_openai {

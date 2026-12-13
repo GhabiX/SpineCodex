@@ -2,9 +2,7 @@
 
 use crate::agent::control::LocalAgentRuntime;
 use crate::agent::types::SpawnAgentForkMode;
-use std::sync::Arc;
 use crate::agent::types::SpawnAgentOptions;
-use codex_thread_store::ForkBoundary;
 use crate::compact_remote_v2::retained_client_items;
 use crate::config::Config;
 use crate::context::BaseInstructionsFragment;
@@ -44,6 +42,7 @@ use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadHistoryMode;
+use codex_thread_store::ForkBoundary;
 use codex_thread_store::LoadThreadHistoryParams;
 use std::sync::Arc;
 
@@ -447,11 +446,6 @@ pub(super) async fn prepare_forked_history(
                 let mut history =
                     load_agent_model_context(state, parent_thread_id, parent_history_mode)
                         .await?
-                        .ok_or_else(|| {
-                            CodexErr::Fatal(format!(
-                                "parent thread history unavailable for fork: {parent_thread_id}"
-                            ))
-                        })?
                         .items;
                 if !crate::spine::truncate_to_current_sampling_start(&mut history) {
                     return Err(CodexErr::Fatal(format!(
@@ -491,18 +485,10 @@ pub(super) async fn prepare_forked_history(
                 ));
             }
             ThreadHistoryMode::Legacy => {
-                let mut items = load_agent_model_context(
-                    state,
-                    parent_thread_id,
-                    ThreadHistoryMode::Legacy,
-                )
-                .await?
-                .ok_or_else(|| {
-                    CodexErr::Fatal(format!(
-                        "parent thread history unavailable for fork: {parent_thread_id}"
-                    ))
-                })?
-                .items;
+                let mut items =
+                    load_agent_model_context(state, parent_thread_id, ThreadHistoryMode::Legacy)
+                        .await?
+                        .items;
                 if !crate::spine::is_canonical_rollout(&items)
                     .map_err(|error| CodexErr::Fatal(error.to_string()))?
                 {

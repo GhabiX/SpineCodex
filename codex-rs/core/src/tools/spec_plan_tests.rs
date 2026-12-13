@@ -383,6 +383,8 @@ async fn spine_tools_follow_feature_mode_and_source_boundaries() {
             codex_protocol::config_types::ReasoningSummary::default(),
             /*personality*/ None,
             codex_prompts::ResolvedModelMessages::bundled(),
+            /*deny_threshold_basis_points*/ None,
+            crate::guardian_review::ReviewRetrieval::ConversationHistory,
         )
         .expect("Guardian configuration");
         crate::spine::config::restore_sampling_config(

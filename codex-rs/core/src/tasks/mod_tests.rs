@@ -133,6 +133,7 @@ async fn subagent_lifecycle_counts_each_regular_attempt_with_bounded_labels() {
             conversation_id: session.thread_id,
             history: Arc::new(inherited),
             history_revision: None,
+            spine_history: None,
             rollout_path: None,
         }),
     );

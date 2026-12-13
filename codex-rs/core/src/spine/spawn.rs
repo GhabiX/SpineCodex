@@ -11,6 +11,7 @@ use crate::session::multi_agents::resolve_usage_hints;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::tools::handlers::multi_agents_common::thread_spawn_source;
+use codex_features::Feature;
 use codex_prompts::ResolvedModelMessages;
 use codex_protocol::AgentPath;
 use codex_protocol::ThreadId;
@@ -492,12 +493,15 @@ fn spawn_options(
     let turn = &step.turn;
     let catalog = ResolvedModelMessages::from_model(&step.settings.model_info).multi_agent();
     SpawnAgentOptions {
+        service_tier: None,
+        request_country: step.settings.request_country().clone(),
         fork_parent_spawn_call_id: Some(call_id.to_string()),
         fork_mode: Some(SpawnAgentForkMode::FullHistoryAtSamplingStart),
         parent_thread_id: Some(session.thread_id),
         parent_turn_id: Some(turn.sub_id.clone()),
         turn_trigger: turn.turn_metadata_state.current_turn_trigger(),
         root_turn_id: turn.turn_metadata_state.root_turn_id(),
+        inherited_client_metadata: turn.turn_metadata_state.client_metadata_for_child(),
         environments: Some(step.environments.clone()),
         disabled_plugin_ids: Some(turn.disabled_plugin_ids.clone()),
         cyber_access_program: turn.cyber_access_program,
@@ -508,6 +512,11 @@ fn spawn_options(
                     &config.multi_agent_v2,
                     catalog,
                     !config.update_plan_enabled && config.model_catalog.is_none(),
+                    session
+                        .services
+                        .local_agent_runtime
+                        .subagent_limit_override(),
+                    config.features.enabled(Feature::ConfigTools),
                 )
             },
         ),

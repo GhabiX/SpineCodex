@@ -43,11 +43,15 @@ impl ThreadContextIds {
 
     /// Derives IDs for the prompt-only items rebuilt on each request.
     pub fn request_ids(&self, thread: ThreadId) -> RequestIds {
+        self.request_ids_for_key(&thread.to_string())
+    }
+
+    /// Spine forks with explicit cache affinity share the prompt prefix namespace.
+    pub fn request_ids_for_key(&self, key: &str) -> RequestIds {
         RequestIds(match &self.0 {
-            Allocator::Uuid => RequestAllocator::Uuid(Uuid::new_v5(
-                &Uuid::NAMESPACE_OID,
-                thread.to_string().as_bytes(),
-            )),
+            Allocator::Uuid => {
+                RequestAllocator::Uuid(Uuid::new_v5(&Uuid::NAMESPACE_OID, key.as_bytes()))
+            }
         })
     }
 }

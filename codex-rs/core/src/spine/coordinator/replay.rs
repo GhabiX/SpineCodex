@@ -167,7 +167,10 @@ impl CodexSpineCoordinator {
                         |boundary| boundary.0.saturating_add(1),
                     );
                 }
-                RolloutItem::EventMsg(codex_protocol::protocol::EventMsg::TokenCount(event)) => {
+                RolloutItem::EventMsg {
+                    event: codex_protocol::protocol::EventMsg::TokenCount(event),
+                    ..
+                } => {
                     if let Some(info) = event.info.as_ref() {
                         if let Some(model_context_window) = info.model_context_window {
                             context_window_samples.push(ContextWindowSample {
@@ -192,7 +195,7 @@ impl CodexSpineCoordinator {
                 | RolloutItem::RealtimeItem(_)
                 | RolloutItem::RetainedContext(_)
                 | RolloutItem::WorldState(_)
-                | RolloutItem::EventMsg(_) => {}
+                | RolloutItem::EventMsg { .. } => {}
             }
         }
 
