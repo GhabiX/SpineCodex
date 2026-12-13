@@ -378,7 +378,7 @@ fn active_transcript_preserves_clipped_markdown_hyperlinks() {
 }
 
 #[tokio::test]
-async fn initial_session_header_starts_at_the_top_of_the_viewport() {
+async fn initial_session_header_follows_one_row_of_top_padding() {
     let (mut widget, _sender, _events, _operations) = make_chatwidget_manual_with_sender().await;
     widget.transcript.active_cell =
         Some(ChatWidget::placeholder_session_header_cell(&widget.config));
@@ -401,10 +401,10 @@ async fn initial_session_header_starts_at_the_top_of_the_viewport() {
 
     let cwd = widget.config.cwd.as_path().display().to_string();
 
-    insta::assert_snapshot!(header.replace(&cwd, "/tmp/project"), @r"
-      >_ OpenAI Codex (v<VERSION>)
-         /tmp/project
-    ");
+    assert_eq!(
+        header.replace(&cwd, "/tmp/project"),
+        "\n  >_ Spine Codex (v<VERSION>)\n     /tmp/project"
+    );
 }
 
 #[tokio::test]

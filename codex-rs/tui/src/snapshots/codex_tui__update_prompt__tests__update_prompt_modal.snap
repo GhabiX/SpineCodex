@@ -3,7 +3,7 @@ source: tui/src/update_prompt.rs
 expression: terminal.backend()
 ---
 
-  Update available · 0.4.0 → 9.9.9
+  Update available · 0.6.0 → 9.9.9
   Release notes: https://github.com/GhabiX/SpineCodex/releases/latest
 
 › 1. Update now (runs `npm install -g @spinejit/spine-codex@latest`)            

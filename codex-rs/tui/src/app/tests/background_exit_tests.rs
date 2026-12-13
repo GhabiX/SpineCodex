@@ -277,7 +277,7 @@ async fn daemon_disconnect_exit_summary_before_and_after_turn_completion() -> Re
     assert_snapshot!(output, @"
     Disconnected. No turn is running.
     To reconnect, run:
-      codex resume THREAD_ID
+      spine-codex resume THREAD_ID
     Token usage: total=8 input=3 (+ 1 cached) output=5
     ");
 
