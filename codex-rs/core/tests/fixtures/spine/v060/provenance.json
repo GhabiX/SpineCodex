@@ -4,7 +4,7 @@
   "source_commit": "d90a466a10c7b8c3ca492a827222b164bd78af52",
   "binary_sha256": "a30aa8359dc1eb18e9257aff68daa43e58be4552afeac3eceb063bdf08244330",
   "source": "Synthetic sessions recorded through codex-app-server over stdio with a loopback Responses provider and bundled skills disabled. spawn.jsonl is the settled parent rollout.",
-  "normalization": "The temporary test root was replaced with /tmp/spine-v060-synthetic. Spine transition payloads and sampling payloads are unchanged.",
+  "normalization": "Only the temporary test root was replaced with /tmp/spine-v060-synthetic, including in the replay_seed of the first sampling record.",
   "source_cold_resume": "passed",
   "fixture_sha256": {
     "closed.jsonl": "d638830b7d6ebcd3823803202a46eb9f04788619beb4962c5ff1144599f9c57f",
