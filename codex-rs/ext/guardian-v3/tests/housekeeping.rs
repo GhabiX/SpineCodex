@@ -1228,6 +1228,7 @@ impl ReviewerFixture {
         resume.initial_history =
             codex_history::InitialHistory::Resumed(codex_history::ResumedHistory {
                 history_revision: None,
+                spine_history: None,
                 conversation_id: root,
                 history: Arc::new(history.items),
                 rollout_path: test.session_configured.rollout_path.clone(),
