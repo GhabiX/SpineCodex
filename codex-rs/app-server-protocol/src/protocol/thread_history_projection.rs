@@ -77,7 +77,10 @@ pub fn project_rollout_line(line: &RolloutLine) -> ThreadHistoryChangeSet {
                 ..Default::default()
             }
         }
-        RolloutItem::EventMsg(EventMsg::SpineTreeUpdate(snapshot)) => ThreadHistoryChangeSet {
+        RolloutItem::EventMsg {
+            event: EventMsg::SpineTreeUpdate(snapshot),
+            ..
+        } => ThreadHistoryChangeSet {
             changed_items: vec![ThreadHistoryItemChange {
                 turn_id: snapshot.turn_id.clone(),
                 item: ThreadItem::untimed(crate::protocol::v2::ThreadItemPayload::SpineTree {

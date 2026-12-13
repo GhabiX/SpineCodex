@@ -7,6 +7,7 @@ use codex_protocol::items::UserMessageItem;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ItemCompletedEvent;
+use codex_protocol::protocol::SpineTreeUpdateEvent;
 use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::protocol::TurnAbortedEvent;
 use codex_protocol::protocol::TurnCompleteEvent;
@@ -134,6 +135,42 @@ fn projects_failed_turn_completion_as_snapshot() {
             ..Default::default()
         }
     );
+}
+
+#[test]
+fn projects_spine_tree_with_and_without_rollout_metadata() {
+    let snapshot = SpineTreeUpdateEvent {
+        turn_id: "turn-tree".to_string(),
+        snapshot_seq: 2,
+        active_node_id: "root".to_string(),
+        nodes: Vec::new(),
+        settled_spawn_call_ids: vec!["call-1".to_string()],
+        settled_spawn_thread_ids: vec![ThreadId::new()],
+    };
+    for metadata in [
+        None,
+        Some(RolloutEventMetadata {
+            rejected_audio_file_ids: vec!["file_rejected".to_string()],
+        }),
+    ] {
+        let changes = project(RolloutItem::EventMsg {
+            event: EventMsg::SpineTreeUpdate(snapshot.clone()),
+            metadata,
+        });
+        assert_eq!(
+            changes,
+            ThreadHistoryChangeSet {
+                changed_items: vec![ThreadHistoryItemChange {
+                    turn_id: "turn-tree".to_string(),
+                    item: ThreadItem::untimed(ThreadItemPayload::SpineTree {
+                        id: "spine-tree:turn-tree".to_string(),
+                        snapshot: snapshot.clone().into(),
+                    }),
+                }],
+                ..Default::default()
+            }
+        );
+    }
 }
 
 #[test]
