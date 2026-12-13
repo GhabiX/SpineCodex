@@ -1524,6 +1524,7 @@ fn dynamic_tools_updates_survive_replay_and_explicit_clear() -> Result<()> {
             assert_eq!(
                 InitialHistory::Resumed(ResumedHistory {
                     history_revision: None,
+                    spine_history: None,
                     conversation_id: thread_id,
                     history: Arc::new(replayed),
                     rollout_path: None,
