@@ -16,8 +16,9 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use super::find_spine_sampling_boundary;
+use crate::local::LocalThreadStore;
 use crate::local::rollout_lineage::RolloutLineage;
-use crate::local::rollout_lineage::RolloutLineageSegment;
+use crate::local::test_support::test_config;
 
 #[tokio::test]
 async fn sampling_boundary_reads_compressed_offsets_and_honors_cancellation() {
@@ -37,14 +38,7 @@ async fn sampling_boundary_reads_compressed_offsets_and_honors_cancellation() {
     let compressed = zstd::stream::encode_all(decoded.as_slice(), 1).expect("compress");
     fs::write(path.with_extension("jsonl.zst"), compressed).expect("compressed rollout");
     fs::rename(&path, path.with_extension("original")).expect("retain plain fixture");
-    let lineage = RolloutLineage {
-        segments: vec![RolloutLineageSegment {
-            rollout_id: thread_id,
-            rollout_path: path,
-            start_ordinal: 1,
-            end: None,
-        }],
-    };
+    let lineage = resolve_lineage(home.path(), thread_id, path).await;
     let selected = find_spine_sampling_boundary(&lineage)
         .await
         .expect("read compressed sampling boundary");
@@ -92,14 +86,7 @@ async fn sampling_boundary_preserves_decimal_rate_limits() {
     let session_meta = codex_rollout::read_session_meta_line(&path)
         .await
         .expect("session metadata");
-    let lineage = RolloutLineage {
-        segments: vec![RolloutLineageSegment {
-            rollout_id: thread_id,
-            rollout_path: path,
-            start_ordinal: 1,
-            end: None,
-        }],
-    };
+    let lineage = resolve_lineage(home.path(), thread_id, path).await;
 
     let selected = find_spine_sampling_boundary(&lineage)
         .await
@@ -149,22 +136,7 @@ async fn selects_latest_uncommitted_sampling_boundary_across_lineage() {
         ],
     );
     let expected_position = history_position(child_path.as_path(), child_id, 9);
-    let lineage = RolloutLineage {
-        segments: vec![
-            RolloutLineageSegment {
-                rollout_id: root_id,
-                rollout_path: root_path,
-                start_ordinal: 1,
-                end: Some(root_end),
-            },
-            RolloutLineageSegment {
-                rollout_id: child_id,
-                rollout_path: child_path,
-                start_ordinal: 7,
-                end: None,
-            },
-        ],
-    };
+    let lineage = resolve_lineage(home.path(), child_id, child_path).await;
 
     let selected = find_spine_sampling_boundary(&lineage)
         .await
@@ -206,22 +178,7 @@ async fn selects_open_sampling_boundary_from_ancestor_segment() {
         4,
         vec![event_item(), event_item()],
     );
-    let lineage = RolloutLineage {
-        segments: vec![
-            RolloutLineageSegment {
-                rollout_id: root_id,
-                rollout_path: root_path,
-                start_ordinal: 1,
-                end: Some(root_end),
-            },
-            RolloutLineageSegment {
-                rollout_id: child_id,
-                rollout_path: child_path,
-                start_ordinal: 5,
-                end: None,
-            },
-        ],
-    };
+    let lineage = resolve_lineage(home.path(), child_id, child_path).await;
 
     let selected = find_spine_sampling_boundary(&lineage)
         .await
@@ -243,14 +200,7 @@ async fn rejects_missing_or_committed_sampling_boundary() {
     ] {
         let thread_id = ThreadId::new();
         let path = write_rollout(home.path(), thread_id, /*history_base*/ None, 0, items);
-        let lineage = RolloutLineage {
-            segments: vec![RolloutLineageSegment {
-                rollout_id: thread_id,
-                rollout_path: path,
-                start_ordinal: 1,
-                end: None,
-            }],
-        };
+        let lineage = resolve_lineage(home.path(), thread_id, path).await;
 
         let err = find_spine_sampling_boundary(&lineage)
             .await
@@ -264,6 +214,13 @@ async fn rejects_missing_or_committed_sampling_boundary() {
     }
 }
 
+async fn resolve_lineage(home: &Path, thread_id: ThreadId, path: PathBuf) -> RolloutLineage {
+    LocalThreadStore::new(test_config(home), /*state_db*/ None)
+        .resolve_rollout_lineage(thread_id, Some(path))
+        .await
+        .expect("resolve fixture lineage")
+}
+
 fn write_rollout(
     home: &Path,
     thread_id: ThreadId,
@@ -271,7 +228,9 @@ fn write_rollout(
     session_meta_ordinal: u64,
     items: Vec<RolloutItem>,
 ) -> PathBuf {
-    let path = home.join(format!("rollout-{thread_id}.jsonl"));
+    let day_dir = home.join("sessions/2026/08/07");
+    fs::create_dir_all(&day_dir).expect("create sessions directory");
+    let path = day_dir.join(format!("rollout-2026-08-07T00-00-00-{thread_id}.jsonl"));
     let session_meta = RolloutItem::SessionMeta(Box::new(SessionMetaLine {
         meta: SessionMeta {
             session_id: thread_id.into(),

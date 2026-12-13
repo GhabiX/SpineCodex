@@ -7,6 +7,7 @@ use codex_history::CompactedItem;
 use codex_history::GuardianHistoryCheckpoint;
 use codex_history::ResponseItemEnvelope;
 use codex_history::RolloutItem;
+use codex_protocol::ContextWindowId;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 
@@ -48,7 +49,7 @@ fn compaction_beside_spine_records_preserves_harness_metadata_and_review_history
         phase: None,
         internal_chat_message_metadata_passthrough: None,
     };
-    let checkpoint = CompactedItem {
+    let checkpoint = Box::new(CompactedItem {
         message: "compacted".to_string(),
         replacement_history: Some(vec![ResponseItemEnvelope {
             item: item.clone(),
@@ -62,13 +63,13 @@ fn compaction_beside_spine_records_preserves_harness_metadata_and_review_history
         retained_context: None,
         mcp_resource_origins: None,
         window_number: Some(3),
-        first_window_id: Some("window-1".to_string()),
-        previous_window_id: Some("window-2".to_string()),
-        window_id: Some("window-3".to_string()),
+        first_window_id: Some(ContextWindowId::new_uuid_v7()),
+        previous_window_id: Some(ContextWindowId::new_uuid_v7()),
+        window_id: Some(ContextWindowId::new_uuid_v7()),
         compaction_response_id: Some("response-3".to_string()),
         latest_token_usage_record: None,
         resume_metadata: None,
-    };
+    });
     let items = vec![
         RolloutItem::SpineSamplingStarted(codex_history::SpineSamplingStartedItem {
             sdk_config: None,

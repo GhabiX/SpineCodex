@@ -328,9 +328,8 @@ async fn complete_history_skips_rejected_rollout_records() {
         .into_iter()
         .filter(|item| {
             matches!(
-                item,
-                RolloutItem::EventMsg(EventMsg::TurnStarted(_))
-                    | RolloutItem::EventMsg(EventMsg::TurnComplete(_))
+                item.event_msg(),
+                Some(EventMsg::TurnStarted(_) | EventMsg::TurnComplete(_))
             )
         })
         .collect::<Vec<_>>();

@@ -116,7 +116,11 @@ pub(super) async fn load_complete_history(
         let lineage = store
             .resolve_rollout_lineage(params.thread_id, Some(path.clone()))
             .await?;
-        load_complete_history_from_lineage(lineage, session_meta).await?
+        lineage
+            .read_with_fallback(store, |lineage| {
+                load_complete_history_from_lineage(lineage, session_meta.clone())
+            })
+            .await?
     } else {
         read_thread::load_history_items(path.as_path()).await?
     };
@@ -287,16 +291,15 @@ fn load_complete_history_from_lineage_blocking(
 ) -> ThreadStoreResult<Vec<RolloutItem>> {
     let mut items = vec![RolloutItem::SessionMeta(Box::new(session_meta))];
     for segment in lineage.segments() {
-        let mut file = codex_rollout::open_rollout_seekable_reader(
-            segment.rollout_path.as_path(),
-            &is_cancelled,
-        )
-        .map_err(|err| ThreadStoreError::Internal {
-            message: format!(
-                "failed to open complete lineage {}: {err}",
-                segment.rollout_path.display()
-            ),
-        })?;
+        let mut file = lineage
+            .reads
+            .open(&segment.rollout_path, &is_cancelled)
+            .map_err(|err| ThreadStoreError::Internal {
+                message: format!(
+                    "failed to open complete lineage {}: {err}",
+                    segment.rollout_path.display()
+                ),
+            })?;
         let end_byte_offset = match segment.end {
             Some(end) => end.end_byte_offset,
             None => file
