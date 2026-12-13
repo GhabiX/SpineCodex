@@ -7,10 +7,10 @@ use codex_protocol::items::AgentMessageDelivery;
 use codex_protocol::items::TurnItem;
 use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::EventMsg;
-use codex_protocol::protocol::Op;
 use codex_protocol::request_user_input::RequestUserInputAnswer;
 use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
+use core_test_support::AnswerPrompt;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call_with_namespace;
@@ -102,10 +102,7 @@ async fn spine_user_input_sync_preserves_native_catalog_and_answer() -> Result<(
             },
         );
         test.codex
-            .submit(Op::UserInputAnswer {
-                id: question.turn_id,
-                response: RequestUserInputResponse { answers },
-            })
+            .answer_question(&question, RequestUserInputResponse { answers })
             .await?;
         wait_for_event(test.codex.as_ref(), |event| {
             matches!(event, EventMsg::TurnComplete(_))

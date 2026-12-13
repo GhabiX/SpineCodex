@@ -1171,14 +1171,20 @@ pub async fn mount_response_handler(
 }
 
 fn base_mock(matcher: impl Match + 'static) -> (MockBuilder, ResponseMock) {
+    response_mock_for_path(".*/responses$", matcher)
+}
+
+fn response_mock_for_path(
+    path: &str,
+    matcher: impl Match + 'static,
+) -> (MockBuilder, ResponseMock) {
     let response_mock = ResponseMock {
         requests: Arc::default(),
         request_log_updated: Arc::default(),
     };
     let recorder = response_mock.clone();
-    let mock = Mock::given(method("POST"))
-        .and(path_regex(".*/responses$"))
-        .and(move |request: &wiremock::Request| {
+    let mock = Mock::given(method("POST")).and(path_regex(path)).and(
+        move |request: &wiremock::Request| {
             let matched = matcher.matches(request);
             // Keep matches visible even if validation panics in wiremock's connection task.
             if matched {
@@ -1192,7 +1198,8 @@ fn base_mock(matcher: impl Match + 'static) -> (MockBuilder, ResponseMock) {
             // A fallback mock may still serve a rejected request.
             validate_request_body_invariants(request);
             matched
-        });
+        },
+    );
     (mock, response_mock)
 }
 
@@ -1615,6 +1622,14 @@ pub async fn mount_response_sequence(
     server: &MockServer,
     responses: Vec<ResponseTemplate>,
 ) -> ResponseMock {
+    mount_sequence_at(server, ".*/responses$", responses).await
+}
+
+async fn mount_sequence_at(
+    server: &MockServer,
+    path: &str,
+    responses: Vec<ResponseTemplate>,
+) -> ResponseMock {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
 
@@ -1639,7 +1654,7 @@ pub async fn mount_response_sequence(
         responses,
     };
 
-    let (mock, response_mock) = base_mock(any());
+    let (mock, response_mock) = response_mock_for_path(path, any());
     mock.respond_with(responder)
         .up_to_n_times(num_calls as u64)
         .expect(num_calls as u64)
@@ -1666,38 +1681,7 @@ pub async fn mount_compact_response_sequence(
     server: &MockServer,
     responses: Vec<ResponseTemplate>,
 ) -> ResponseMock {
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
-
-    struct CompactResponder {
-        num_calls: AtomicUsize,
-        responses: Vec<ResponseTemplate>,
-    }
-
-    impl Respond for CompactResponder {
-        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
-            let index = self.num_calls.fetch_add(1, Ordering::SeqCst);
-            self.responses
-                .get(index)
-                .expect("missing compact response")
-                .clone()
-        }
-    }
-
-    let count = responses.len();
-    let captured = ResponseMock::new();
-    Mock::given(method("POST"))
-        .and(path_regex(".*/responses/compact$"))
-        .and(captured.clone())
-        .respond_with(CompactResponder {
-            num_calls: AtomicUsize::new(0),
-            responses,
-        })
-        .up_to_n_times(count as u64)
-        .expect(count as u64)
-        .mount(server)
-        .await;
-    captured
+    mount_sequence_at(server, ".*/responses/compact$", responses).await
 }
 
 /// Validate invariants on the request body sent to `/v1/responses`.
