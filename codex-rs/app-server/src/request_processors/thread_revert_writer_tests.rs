@@ -2,14 +2,14 @@
 //! a fabricated handler error. The same store is shared by Core and the handler.
 use super::*;
 use pretty_assertions::assert_eq;
-use std::sync::atomic::AtomicUsize;
 use tokio::sync::Mutex;
+
+const RESTORED_DISABLED_PLUGIN: &str = "slack@openai";
 
 struct WriterFaultStore {
     inner: Arc<dyn ThreadStore>,
     entered: Notify,
     release: Notify,
-    settings_left: AtomicUsize,
     fail_flush: AtomicBool,
     flush_pending: AtomicBool,
     resumed: Mutex<Option<ResumeThreadParams>>,
@@ -25,7 +25,6 @@ impl WriterFaultStore {
             inner,
             entered: Notify::new(),
             release: Notify::new(),
-            settings_left: AtomicUsize::new(0),
             fail_flush: AtomicBool::new(false),
             flush_pending: AtomicBool::new(false),
             resumed: Mutex::new(None),
@@ -72,6 +71,9 @@ impl ThreadStore for WriterFaultStore {
     fn as_any(&self) -> &dyn Any {
         self.inner.as_any()
     }
+    fn model_ids(&self) -> ThreadStoreResult<Arc<dyn codex_state::SessionModelIdStore>> {
+        self.inner.model_ids()
+    }
     fn default_history_mode(&self) -> codex_protocol::protocol::ThreadHistoryMode {
         self.inner.default_history_mode()
     }
@@ -115,27 +117,19 @@ impl ThreadStore for WriterFaultStore {
         Box::pin(async move {
             let history = self.inner.resume_thread(params.clone()).await?;
             *self.resumed.lock().await = Some(params);
-            // Resume writes its own checkpoint; fault the second one, after registration.
-            self.settings_left.store(2, Ordering::SeqCst);
             Ok(history)
         })
     }
     fn append_items(&self, params: AppendThreadItemsParams) -> ThreadStoreFuture<'_, ()> {
         Box::pin(async move {
-            let checkpoint = params.items.iter().any(|item| {
+            let restored_checkpoint = params.items.iter().any(|item| {
                 matches!(
-                    item,
-                    RolloutItem::EventMsg(EventMsg::ThreadSettingsApplied(_))
+                    item.event_msg(),
+                    Some(EventMsg::ThreadSettingsApplied(event))
+                        if event.thread_settings.disabled_plugin_ids == [RESTORED_DISABLED_PLUGIN]
                 )
             });
-            let fault = self.fault_checkpoint.load(Ordering::SeqCst)
-                && checkpoint
-                && self
-                    .settings_left
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                        left.checked_sub(1)
-                    })
-                    == Ok(1);
+            let fault = restored_checkpoint && self.fault_checkpoint.swap(false, Ordering::SeqCst);
             if fault && self.fail_flush.load(Ordering::SeqCst) {
                 self.inner.append_items(params).await?;
                 self.flush_pending.store(true, Ordering::SeqCst);
@@ -215,13 +209,13 @@ impl Harness {
                 .is_empty()
         );
         let mut settings = thread.restorable_thread_settings().await;
-        settings.disabled_plugin_ids = Some(vec!["slack@openai".into()]);
+        settings.disabled_plugin_ids = Some(vec![RESTORED_DISABLED_PLUGIN.into()]);
         // Runtime restoration is silent and does not change persisted resume settings.
         // Revert must reapply this in-memory snapshot over the different resume baseline.
         thread.restore_thread_settings(settings).await?;
         assert_eq!(
             thread.config_snapshot().await.disabled_plugin_ids,
-            vec!["slack@openai".to_string()]
+            vec![RESTORED_DISABLED_PLUGIN.to_string()]
         );
         Ok(())
     }
@@ -335,9 +329,12 @@ async fn checkpoint_flush_failure_keeps_replacement_listener() -> Result<()> {
 #[tokio::test]
 async fn closing_during_checkpoint_failure_does_not_revive_replacement() -> Result<()> {
     let (mut h, fault) = writer_harness().await?;
+    h.silently_restore_different_settings().await?;
     fault.fault_checkpoint.store(true, Ordering::SeqCst);
     h.revert_rpc().await;
-    timeout(Duration::from_secs(10), fault.entered.notified()).await?;
+    timeout(Duration::from_secs(10), fault.entered.notified())
+        .await
+        .context("waiting for the restored settings checkpoint")?;
     let tx = h
         .thread_processor
         .thread_state_manager
@@ -350,7 +347,9 @@ async fn closing_during_checkpoint_failure_does_not_revive_replacement() -> Resu
     let close = tokio::spawn(async move {
         processor.connection_closed(ConnectionId(7), &session).await;
     });
-    timeout(Duration::from_secs(45), tx.closed()).await?;
+    timeout(Duration::from_secs(45), tx.closed())
+        .await
+        .context("waiting for the replacement listener to close")?;
     close.await?;
     h.assert_writer_failure(&fault).await?;
     while h
@@ -376,11 +375,23 @@ async fn closing_during_checkpoint_failure_does_not_revive_replacement() -> Resu
 #[tokio::test]
 async fn disconnect_during_reload_gap_preserves_replacement_until_idle_close() -> Result<()> {
     let (mut h, fault) = writer_harness().await?;
-    let old_tx = h
+    let old_state = h
         .thread_processor
         .thread_state_manager
-        .current_listener_command_tx(h.thread_id)
-        .context("original listener")?;
+        .thread_state(h.thread_id)
+        .await;
+    let (old_tx, shutdown_drain) = {
+        let old_state = old_state.lock().await;
+        (
+            old_state
+                .listener_command_tx()
+                .context("original listener")?,
+            old_state
+                .shutdown_drain
+                .clone()
+                .context("original shutdown drain")?,
+        )
+    };
     let mut subscribers = h
         .thread_processor
         .thread_state_manager
@@ -390,10 +401,14 @@ async fn disconnect_during_reload_gap_preserves_replacement_until_idle_close() -
     fault.hold_revert.store(true, Ordering::SeqCst);
     h.revert_rpc().await;
     timeout(Duration::from_secs(10), fault.entered.notified()).await?;
-    // No disconnect yet: shutdown drain alone must finish the old listener.
-    timeout(Duration::from_secs(10), old_tx.closed())
-        .await
-        .context("drained listener must exit before reload")?;
+    assert!(
+        *shutdown_drain.borrow(),
+        "old runtime must drain before reload"
+    );
+    assert!(
+        !old_tx.is_closed(),
+        "the drained listener must relay notifications until replacement"
+    );
     let processor = Arc::clone(&h.processor);
     let session = Arc::clone(&h.session);
     let close = tokio::spawn(async move {
@@ -409,6 +424,9 @@ async fn disconnect_during_reload_gap_preserves_replacement_until_idle_close() -
     assert!(!close.is_finished());
     fault.release.notify_one();
     let _: ThreadRevertResponse = serde_json::from_value(h.response(5).await?)?;
+    timeout(Duration::from_secs(10), old_tx.closed())
+        .await
+        .context("replacement must retire the old relay")?;
     close.await?;
     loop {
         if let OutgoingEnvelope::Broadcast {

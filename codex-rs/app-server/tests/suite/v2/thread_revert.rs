@@ -599,21 +599,31 @@ async fn paginated_history_replacement_before_turn(spine_enabled: bool) -> Resul
             ..Default::default()
         })
         .await?;
-    let body = response_mock
-        .last_request()
-        .expect("third turn request")
-        .body_json();
+    let request = response_mock.last_request().expect("third turn request");
+    let body = request.body_json();
     assert_eq!(body["service_tier"], "priority");
     assert!(
         !body["instructions"]
             .as_str()
             .is_some_and(|instructions| { instructions.contains("# Personality") })
     );
-    let model_input = body["input"].clone();
-    let model_input = serde_json::to_string(&model_input)?;
-    assert!(model_input.contains(r#""text":"first""#));
+    let user_texts = request.message_input_texts("user");
+    let (first, third) = if spine_enabled {
+        ("[U1]\nfirst", "[U2]\nthird")
+    } else {
+        ("first", "third")
+    };
+    assert!(
+        user_texts.iter().any(|text| text == first),
+        "{user_texts:?}"
+    );
+    assert!(
+        user_texts.iter().any(|text| text == third),
+        "{user_texts:?}"
+    );
+    let model_input = body["input"].to_string();
     assert!(!model_input.contains(r#""text":"second""#));
-    assert!(model_input.contains(r#""text":"third""#));
+    assert!(!model_input.contains(r#"\nsecond""#));
     assert_eq!(
         turn_ids_from_cursor(
             &mut mcp,

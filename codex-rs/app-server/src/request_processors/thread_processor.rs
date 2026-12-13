@@ -2660,7 +2660,7 @@ impl ThreadRequestProcessor {
             .await;
         let restored_settings = super::thread_summary::thread_settings_from_config_snapshot(
             &codex_thread.config_snapshot().await,
-        );
+        )?;
         thread_state.lock().await.refresh_listener_settings(
             &codex_thread,
             watch_registration,
@@ -4152,22 +4152,25 @@ impl ThreadRequestProcessor {
             .await;
 
         for thread_id in thread_ids {
-            let _goal_resume_guard = self.thread_state_manager.lock_goal_resume(thread_id).await;
-            if self.thread_manager.get_thread(thread_id).await.is_err()
-                && !self.thread_state_manager.has_subscribers(thread_id).await
-            {
-                // Revert temporarily removes the runtime while retaining subscriptions/state.
-                // Reconcile only after its remove/reload transaction has finished. Connection
-                // removal above is not delayed, so held listeners still idle-unload normally.
-                let _thread_list_state_permit = self
-                    .thread_list_state_permit
-                    .acquire()
-                    .await
-                    .unwrap_or_else(|_| unreachable!("thread-list semaphore is never closed"));
-                if self.thread_manager.get_thread(thread_id).await.is_err() {
-                    self.finalize_thread_teardown(thread_id).await;
-                }
+            if self.thread_state_is_orphaned(thread_id).await {
+                self.reconcile_teardown_after_revert(thread_id).await;
             }
+        }
+    }
+
+    async fn thread_state_is_orphaned(&self, thread_id: ThreadId) -> bool {
+        self.thread_manager.get_thread(thread_id).await.is_err()
+            && !self.thread_state_manager.has_subscribers(thread_id).await
+    }
+
+    async fn reconcile_teardown_after_revert(&self, thread_id: ThreadId) {
+        let _thread_list_state_permit = self
+            .acquire_thread_list_state_permit()
+            .await
+            .unwrap_or_else(|_| unreachable!("thread-list semaphore is never closed"));
+        let _goal_resume_guard = self.thread_state_manager.lock_goal_resume(thread_id).await;
+        if self.thread_state_is_orphaned(thread_id).await {
+            self.finalize_thread_teardown(thread_id).await;
         }
     }
 

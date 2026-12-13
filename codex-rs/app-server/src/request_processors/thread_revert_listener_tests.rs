@@ -13,6 +13,8 @@ use anyhow::Context;
 use anyhow::Result;
 use app_test_support::MockResponsesConfig;
 use app_test_support::create_mock_responses_server_repeating_assistant;
+use codex_app_server_protocol::RemoteControlConnectionStatus;
+use codex_app_server_protocol::RemoteControlStatusChangedNotification;
 use codex_core::config::ConfigBuilder;
 use codex_thread_store::*;
 use pretty_assertions::assert_eq;
@@ -48,6 +50,9 @@ mod writer_tests;
 impl ThreadStore for CursorReadBarrier {
     fn as_any(&self) -> &dyn Any {
         self
+    }
+    fn model_ids(&self) -> ThreadStoreResult<Arc<dyn codex_state::SessionModelIdStore>> {
+        self.inner.model_ids()
     }
     fn default_history_mode(&self) -> codex_protocol::protocol::ThreadHistoryMode {
         self.inner.default_history_mode()
@@ -183,15 +188,6 @@ impl Harness {
             .await;
         let response = harness.response(1).await?;
         let _: codex_app_server_protocol::InitializeResponse = serde_json::from_value(response)?;
-        // Mirror the transport's outbound-ready bookkeeping after initialize.
-        harness
-            .processor
-            .connection_initialized(
-                ConnectionId(7),
-                harness.session.request_attestation(),
-                harness.session.experimental_api_enabled(),
-            )
-            .await;
         harness
             .request(json!({"id":2,"method":"thread/start","params":{"historyMode":"paginated"}}))
             .await;
@@ -204,14 +200,28 @@ impl Harness {
     }
 
     async fn request(&self, value: serde_json::Value) {
-        self.processor
+        if let Some(activation) = self
+            .processor
             .process_request(
                 ConnectionId(7),
                 serde_json::from_value(value).unwrap(),
                 &AppServerTransport::Stdio,
                 Arc::clone(&self.session),
             )
-            .await;
+            .await
+        {
+            self.processor
+                .finish_json_initialize(
+                    activation,
+                    RemoteControlStatusChangedNotification {
+                        status: RemoteControlConnectionStatus::Disabled,
+                        server_name: "test".into(),
+                        installation_id: "local".into(),
+                        environment_id: None,
+                    },
+                )
+                .await;
+        }
     }
 
     async fn envelope(&mut self) -> Result<OutgoingEnvelope> {
