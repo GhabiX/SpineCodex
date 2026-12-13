@@ -63,6 +63,8 @@ impl Session {
             .reconstruct_history_from_rollout(&turn, transformed)
             .await;
         let (window_number, window_ids) = self.next_auto_compact_window().await;
+        let mut clock = crate::observation_clock::ObservationClock::default();
+        clock.restore(prefix);
         let mut history = prefix.to_vec();
         history.push(RolloutItem::Compacted(Box::new(CompactedItem {
             message: String::new(),
@@ -83,7 +85,9 @@ impl Session {
                 previous_turn_settings: reconstruction.previous_turn_settings,
                 rejected_audio_file_ids: reconstruction.rejected_audio_file_ids.into(),
                 next_item_ordinal: Some(codex_history::next_model_id_ordinals(prefix).0),
+                spawn_environment_grant: None,
                 dynamic_tools: None,
+                observation_clock_floor_ms: clock.floor_ms(),
             }),
         })));
         if let Some(snapshot) = reconstruction.world_state_baseline {

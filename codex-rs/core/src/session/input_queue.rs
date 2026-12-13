@@ -1312,6 +1312,9 @@ mod tests {
 
     #[tokio::test]
     async fn mailbox_predicate_extraction_preserves_unrelated_order() {
+        use crate::agent_communication::AgentCommunicationContext;
+        use crate::agent_communication::AgentCommunicationKind;
+
         #[derive(Default)]
         struct Observer(StdMutex<Vec<ThreadId>>);
 
@@ -1344,8 +1347,9 @@ mod tests {
                 retained_ids.push(sender);
             }
             let delivery = crate::agent_communication::MessageDelivery::publish(
-                sender,
+                &AgentCommunicationContext::new(AgentCommunicationKind::Message, sender),
                 &observers,
+                /*unconfirmed_results*/ None,
             );
             input_queue
                 .enqueue_mailbox_communication(

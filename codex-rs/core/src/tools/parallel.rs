@@ -224,14 +224,14 @@ impl DirectSpineResponseGroup {
                 if state
                     .spawn_calls
                     .iter()
-                    .all(|candidate| candidate.call_id != call.call_id) =>
+                    .all(|candidate| candidate.call_id != call.call_id.as_str()) =>
             {
                 let arguments = match &call.payload {
                     ToolPayload::Function { arguments } => arguments.clone(),
                     _ => String::new(),
                 };
                 state.spawn_calls.push(DirectSpineSpawnCall {
-                    call_id: call.call_id.clone(),
+                    call_id: call.call_id.to_string(),
                     arguments,
                 });
             }
@@ -1046,7 +1046,7 @@ mod tests {
 
     fn successful_tool_result(call_id: &str) -> AnyToolResult {
         AnyToolResult {
-            call_id: call_id.to_string(),
+            call_id: call_id.into(),
             payload: ToolPayload::Function {
                 arguments: "{}".to_string(),
             },
@@ -1169,20 +1169,20 @@ mod tests {
                 spine_core::host::SPINE_NAMESPACE,
                 "spawn",
             ),
-            call_id: "spawn-1".to_string(),
+            call_id: "spawn-1".into(),
             payload: ToolPayload::Function {
                 arguments: r#"{"tasks":[]}"#.to_string(),
             },
             encrypted_function_args: None,
         };
         let duplicate = ToolCall {
-            call_id: "spawn-2".to_string(),
+            call_id: "spawn-2".into(),
             ..spawn_call.clone()
         };
         let structural = ToolCall {
             native_call: None,
             tool_name: codex_tools::ToolName::namespaced(spine_core::host::SPINE_NAMESPACE, "open"),
-            call_id: "open-1".to_string(),
+            call_id: "open-1".into(),
             payload: ToolPayload::Function {
                 arguments: r#"{"summary":"task"}"#.to_string(),
             },
@@ -1253,7 +1253,7 @@ mod tests {
                 spine_core::host::SPINE_NAMESPACE,
                 spine_core::host::SpineTool::Spawn.name(),
             ),
-            call_id: "spawn-first-attempt".to_string(),
+            call_id: "spawn-first-attempt".into(),
             payload: ToolPayload::Function {
                 arguments: r#"{"tasks":[]}"#.to_string(),
             },

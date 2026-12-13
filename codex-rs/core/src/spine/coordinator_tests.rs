@@ -611,7 +611,10 @@ fn spine_pressure_uses_committed_coordinates_across_next_and_replay() {
         let persisted = commit_items
             .iter()
             .find_map(|item| match item {
-                RolloutItem::EventMsg(EventMsg::SpineTreeUpdate(tree)) => Some(tree.clone()),
+                RolloutItem::EventMsg {
+                    event: EventMsg::SpineTreeUpdate(tree),
+                    ..
+                } => Some(tree.clone()),
                 _ => None,
             })
             .expect("persisted tree");
@@ -620,7 +623,11 @@ fn spine_pressure_uses_committed_coordinates_across_next_and_replay() {
         live.publish_canonical_sampling(&installed);
         assert_eq!(receive_tree(&rx).nodes, persisted.nodes);
         let usage_item = token_count(input, 200_000);
-        let RolloutItem::EventMsg(EventMsg::TokenCount(usage)) = &usage_item else {
+        let RolloutItem::EventMsg {
+            event: EventMsg::TokenCount(usage),
+            ..
+        } = &usage_item
+        else {
             unreachable!()
         };
         live.observe_token_count(usage, "pressure-turn");
@@ -686,7 +693,10 @@ fn canonical_commit_retains_tree_view_for_cold_history() {
     let tree = items
         .iter()
         .find_map(|item| match item {
-            RolloutItem::EventMsg(EventMsg::SpineTreeUpdate(snapshot)) => Some(snapshot),
+            RolloutItem::EventMsg {
+                event: EventMsg::SpineTreeUpdate(snapshot),
+                ..
+            } => Some(snapshot),
             _ => None,
         })
         .expect("acknowledged append must include the tree view, not only the live notification");
@@ -1032,7 +1042,11 @@ fn spawn_settlement_is_local_to_the_live_sampling_commit() {
         spawn_update.settled_spawn_thread_ids
     );
 
-    let RolloutItem::EventMsg(EventMsg::TokenCount(usage)) = token_count(10_001, 80_000) else {
+    let RolloutItem::EventMsg {
+        event: EventMsg::TokenCount(usage),
+        ..
+    } = token_count(10_001, 80_000)
+    else {
         panic!("token count helper must produce a token event");
     };
     coordinator.observe_token_count(&usage, "usage-turn");

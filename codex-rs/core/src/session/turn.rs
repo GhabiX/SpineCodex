@@ -2185,7 +2185,7 @@ async fn run_sampling_request(
     input: SamplingInput,
     unfinished_plan_id: &mut Option<String>,
     cancellation_token: CancellationToken,
-) -> Result<Option<SamplingRequestSuccess, CodexErr>> {
+) -> CodexResult<Option<SamplingRequestSuccess>> {
     let turn_context = Arc::clone(&step_context.turn);
     let preempt = step_context.preempt.clone().unwrap_or_default();
     let _input_watch = if let Some(preempt) = &step_context.preempt {

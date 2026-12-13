@@ -40,7 +40,7 @@ fn response_items(effective: &[(usize, &RolloutItem)]) -> Vec<codex_history::Res
             | RolloutItem::RetainedContext(_)
             | RolloutItem::RealtimeItem(_)
             | RolloutItem::WorldState(_)
-            | RolloutItem::EventMsg(_)
+            | RolloutItem::EventMsg { .. }
             | RolloutItem::SpineSamplingStarted(_)
             | RolloutItem::SpineTransition(_)
             | RolloutItem::DynamicToolsUpdated { .. } => None,

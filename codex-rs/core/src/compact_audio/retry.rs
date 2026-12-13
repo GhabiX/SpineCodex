@@ -230,7 +230,7 @@ impl Recovery {
             }
             let mut items = current.annotated_items().to_vec();
             apply_edits(&mut items, Edits::from([(item, vec![part])]));
-            if install_checkpoint(sess, step, &current, items).await {
+            if install_checkpoint(sess, step, &current, items).await? {
                 break;
             }
         }

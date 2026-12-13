@@ -1193,7 +1193,8 @@ fn prefix_ids_preserve_native_thread_scope_and_spine_cache_affinity(
         prompt.spine_tool = Some(prompt.tools[0].clone());
     }
     let build = |thread_id, policy| {
-        let mut client = test_model_client_with_thread_id(thread_id, SessionSource::Cli);
+        let mut client =
+            test_model_client_with_ids(thread_id, SessionSource::Cli, thread_context_ids());
         client.prompt_cache_key_policy = policy;
         client.build_responses_request(
             &prompt,

@@ -53,6 +53,7 @@ async fn recording_context(tool_mode: ToolMode) -> (Arc<Session>, Arc<StepContex
         ToolRouter::from_parts(
             ToolRegistry::empty_for_test(),
             Vec::new(),
+            /*spine_model_visible_spec*/ None,
             tool_mode,
             BTreeMap::new(),
             /*exec_definitions*/ None,

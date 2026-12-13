@@ -48,7 +48,11 @@ async fn failed_checkpoint_keeps_the_previous_history_and_window() {
         .expect("close writer");
 
     session
-        .start_new_context_window(&step_context, world_state)
+        .start_new_context_window(
+            &step_context,
+            world_state,
+            &codex_rollout_trace::CompactionTraceContext::disabled(),
+        )
         .await
         .expect_err("a closed writer cannot persist a new window");
 
@@ -93,6 +97,8 @@ async fn fork_checkpoint_preserves_transformed_resume_and_retained_metadata() ->
     };
     let expected_metadata = CompactionResumeMetadata {
         next_item_ordinal: Some(0),
+        observation_clock_floor_ms: None,
+        spawn_environment_grant: None,
         rejected_audio_file_ids: Default::default(),
         dynamic_tools: None,
         multi_agent_version: session.multi_agent_version(),
@@ -113,10 +119,13 @@ async fn fork_checkpoint_preserves_transformed_resume_and_retained_metadata() ->
         .retained_context
         .as_mut()
         .expect("retained context checkpoint")
-        .record(&codex_history::RetainedContextEvent::VerifiedAnswer {
-            answer: answer.clone(),
-            acceptance_order: Some(1),
-        }, &session.item_id_generator);
+        .record(
+            &codex_history::RetainedContextEvent::VerifiedAnswer {
+                answer: answer.clone(),
+                acceptance_order: Some(1),
+            },
+            &session.context_ids,
+        );
 
     let history = session
         .checkpoint_spine_fork_context(&[], &transformed)
@@ -162,7 +171,14 @@ async fn fork_checkpoint_keeps_parent_guardian_evidence_local() -> anyhow::Resul
     assert_eq!(checkpoint.guardian_history, None);
     assert_eq!(
         checkpoint.replacement_history,
-        Some(vec![child_item.into()])
+        Some(vec![ResponseItemEnvelope {
+            item: child_item,
+            metadata: Some(CodexHarnessMetadata {
+                history_sequence: Some(1),
+                sampled_through_sequence: Some(0),
+                ..Default::default()
+            }),
+        }])
     );
     assert_eq!(
         session.clone_history().await.guardian_history_checkpoint(),

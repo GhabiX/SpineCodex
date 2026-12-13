@@ -366,6 +366,7 @@ fn rollout_context(turn_context: &TurnContext, model: &str) -> TurnContextItem {
 fn resumed_history(items: Vec<RolloutItem>) -> InitialHistory {
     InitialHistory::Resumed(ResumedHistory {
         history_revision: None,
+        spine_history: None,
         conversation_id: ThreadId::default(),
         history: Arc::new(items),
         rollout_path: Some(PathBuf::from("/tmp/resume.jsonl")),

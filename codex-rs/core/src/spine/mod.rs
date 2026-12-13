@@ -197,7 +197,11 @@ pub(crate) fn effective_rollout_from_source<'a>(
 ) -> Vec<(usize, &'a RolloutItem)> {
     let mut effective: Vec<(usize, &RolloutItem)> = Vec::new();
     for (response_ordinal, item) in source.iter().copied() {
-        if let RolloutItem::EventMsg(EventMsg::ThreadRolledBack(rollback)) = item {
+        if let RolloutItem::EventMsg {
+            event: EventMsg::ThreadRolledBack(rollback),
+            ..
+        } = item
+        {
             let turns = usize::try_from(rollback.num_turns).unwrap_or(usize::MAX);
             if turns == 0 {
                 continue;
@@ -241,7 +245,10 @@ pub(crate) fn effective_rollout_from_source<'a>(
                             }
                             _ => false,
                         },
-                        RolloutItem::EventMsg(EventMsg::TokenCount(_)) => {
+                        RolloutItem::EventMsg {
+                            event: EventMsg::TokenCount(_),
+                            ..
+                        } => {
                             scan -= 1;
                             continue;
                         }
@@ -259,8 +266,10 @@ pub(crate) fn effective_rollout_from_source<'a>(
         if is_spine_source_item(item)
             || matches!(
                 item,
-                RolloutItem::EventMsg(EventMsg::TokenCount(_))
-                    | RolloutItem::SpineSamplingStarted(_)
+                RolloutItem::EventMsg {
+                    event: EventMsg::TokenCount(_),
+                    ..
+                } | RolloutItem::SpineSamplingStarted(_)
                     | RolloutItem::SpineTransition(_)
             )
         {
