@@ -179,6 +179,8 @@ async fn agent_slash_commands_open_their_native_views() {
 #[tokio::test]
 async fn spine_tree_commands_follow_the_live_spine_jit_gate() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    assert!(chat.config.features.enabled(Feature::SpineJit));
+    assert!(chat.config.features.enabled(Feature::SpineSpawn));
 
     chat.bottom_pane
         .set_composer_text("/spine".to_string(), Vec::new(), Vec::new());
@@ -3912,6 +3914,7 @@ async fn raw_slash_command_reports_usage_for_invalid_arg() {
 #[tokio::test]
 async fn compact_queues_user_messages_snapshot() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_feature_enabled(Feature::SpineJit, /*enabled*/ false);
     chat.thread_id = Some(ThreadId::new());
     handle_turn_started(&mut chat, "turn-1");
 

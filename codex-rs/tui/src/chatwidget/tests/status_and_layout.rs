@@ -2636,6 +2636,7 @@ async fn answer_phase_controls_working_status_snapshot() {
         ),
     ] {
         let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(Some("gpt-5")).await;
+        chat.set_feature_enabled(Feature::SpineJit, /*enabled*/ false);
         chat.thread_id = Some(ThreadId::new());
 
         complete_user_message(&mut chat, "user-1", "count to 1");
@@ -2714,6 +2715,7 @@ async fn program_status_stays_working_when_input_acknowledges_an_active_goal() {
 #[tokio::test]
 async fn esc_interrupt_pauses_active_goal_turn() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_feature_enabled(Feature::SpineJit, /*enabled*/ false);
     chat.show_welcome_banner = false;
     let thread_id = start_active_goal_turn(&mut chat);
 
@@ -2800,6 +2802,7 @@ fn assert_goal_paused_event(
 #[tokio::test]
 async fn unphased_stream_keeps_activity_visible_until_turn_completion() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_feature_enabled(Feature::SpineJit, /*enabled*/ false);
     handle_turn_started(&mut chat, "turn-1");
 
     let whitespace = "\u{3000}\n";
@@ -2850,6 +2853,7 @@ async fn unphased_stream_keeps_activity_visible_until_turn_completion() {
 #[tokio::test]
 async fn stop_hook_retry_restores_working_after_final_answer() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_feature_enabled(Feature::SpineJit, /*enabled*/ false);
     handle_turn_started(&mut chat, "turn-1");
     complete_assistant_message(&mut chat, "msg-1", "Done.", Some(MessagePhase::FinalAnswer));
 
@@ -2873,6 +2877,7 @@ async fn stop_hook_retry_restores_working_after_final_answer() {
     );
 
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_feature_enabled(Feature::SpineJit, /*enabled*/ false);
     let replay = ReplayKind::ThreadSnapshot;
     replay_turn_started(&mut chat, replay);
     replay_agent_message(&mut chat, "msg-1", "Done.", replay);
@@ -3429,6 +3434,7 @@ async fn status_widget_and_approval_modal_snapshot() {
 #[tokio::test]
 async fn status_widget_active_snapshot() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_feature_enabled(Feature::SpineJit, /*enabled*/ false);
     // Activate the status indicator by simulating a task start.
     handle_turn_started(&mut chat, "turn-1");
     // Provide a deterministic header via a bold reasoning chunk.
@@ -5704,6 +5710,7 @@ async fn reasoning_delta_does_not_double_schedule_visible_status_redraw() {
 #[tokio::test]
 async fn reasoning_delta_restores_recreated_status_indicator_header() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_feature_enabled(Feature::SpineJit, /*enabled*/ false);
     chat.on_task_started();
     chat.on_agent_reasoning_delta("**Checking files**".to_string());
 
@@ -6496,6 +6503,7 @@ fn hook_status_frame(chat: &ChatWidget, width: u16) -> String {
 #[tokio::test]
 async fn chatwidget_exec_and_status_layout_vt100_snapshot() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_feature_enabled(Feature::SpineJit, /*enabled*/ false);
     complete_assistant_message(
         &mut chat,
         "msg-search",
@@ -6678,6 +6686,7 @@ printf 'fenced within fenced\n'
 #[tokio::test]
 async fn chatwidget_tall() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_feature_enabled(Feature::SpineJit, /*enabled*/ false);
     chat.thread_id = Some(ThreadId::new());
     handle_turn_started(&mut chat, "turn-1");
     for i in 0..30 {
