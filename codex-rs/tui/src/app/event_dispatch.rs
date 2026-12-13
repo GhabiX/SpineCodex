@@ -5,9 +5,7 @@
 
 use super::rate_limit_refresh::RateLimitReadStatus;
 use super::rate_limit_refresh::RateLimitRefreshOutcome;
-use super::resize_reflow::is_automatic_spine_tree_history;
 use super::session_lifecycle::FreshSessionStart;
-use super::resize_reflow::trailing_stream_start_across_spine_history;
 use super::session_lifecycle::ThreadAttachPresentation;
 use super::*;
 use crate::app_event::RecapTrigger;
@@ -1364,10 +1362,10 @@ impl App {
                     && let Some(id) = self.current_displayed_thread_id()
                 {
                     self.resume_visible_history(app_server, id);
+                }
                 if let Some(parent_thread_id) = self.chat_widget.thread_id() {
                     self.app_event_tx
                         .send(AppEvent::SpineTreeViewChanged { parent_thread_id });
-                }
                 }
             }
             event @ (AppEvent::ConsolidateAgentMessage { .. }
@@ -4731,7 +4729,8 @@ impl App {
                 self.retire_spine_spawn_subtrees(tui, app_server, thread_id, &settled_roots)
                     .await;
                 if !settled_thread_ids.is_empty() {
-                    self.agent_navigation
+                    self.threads
+                        .agent_navigation
                         .retire_spawn_subtrees(&settled_thread_ids);
                     self.refresh_agent_picker();
                 }
@@ -4774,9 +4773,12 @@ impl App {
                     .filter_map(|task| ThreadId::from_string(&task.thread_id).ok())
                     .collect::<Vec<_>>();
                 for child_thread_id in &child_threads {
-                    self.agent_navigation
+                    self.threads
+                        .agent_navigation
                         .record_parent(*child_thread_id, thread_id);
-                    self.agent_navigation.mark_parent_owned(*child_thread_id);
+                    self.threads
+                        .agent_navigation
+                        .mark_parent_owned(*child_thread_id);
                 }
                 let mut seeds = Vec::new();
                 for child_thread_id in child_threads {
@@ -4899,12 +4901,12 @@ impl App {
     }
 
     fn owns_spine_projection_state(&self, thread_id: ThreadId) -> bool {
-        !self.abandoned_side_threads.contains(&thread_id)
+        !self.threads.abandoned_side_threads.contains(&thread_id)
             && (self.primary_thread_id == Some(thread_id)
-                || self.active_thread_id == Some(thread_id)
+                || self.active_thread_id() == Some(thread_id)
                 || self.chat_widget.thread_id() == Some(thread_id)
-                || self.thread_event_channels.contains_key(&thread_id)
-                || self.side_threads.contains_key(&thread_id))
+                || self.threads.thread_event_channels.contains_key(&thread_id)
+                || self.threads.side_threads.contains_key(&thread_id))
     }
 
     async fn retire_spine_spawn_subtrees(
@@ -4914,14 +4916,14 @@ impl App {
         owner_thread_id: ThreadId,
         roots: &[ThreadId],
     ) {
-        let retired = self.agent_navigation.retire_spawn_subtrees(roots);
+        let retired = self.threads.agent_navigation.retire_spawn_subtrees(roots);
         let displayed_thread_retired = self
             .chat_widget
             .thread_id()
             .is_some_and(|thread_id| retired.contains(&thread_id));
         for thread_id in retired {
             if self.terminal_spine_spawn_threads.remove(&thread_id) {
-                self.abandoned_side_threads.insert(thread_id);
+                self.threads.abandoned_side_threads.insert(thread_id);
                 self.discard_thread_local_state(thread_id).await;
             } else {
                 self.settling_spine_spawn_threads
@@ -4948,7 +4950,7 @@ impl App {
             return;
         };
         self.terminal_spine_spawn_threads.remove(&thread_id);
-        self.abandoned_side_threads.insert(thread_id);
+        self.threads.abandoned_side_threads.insert(thread_id);
         self.discard_thread_local_state(thread_id).await;
 
         if self

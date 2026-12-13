@@ -522,7 +522,7 @@ mod tests {
                     ..Default::default()
                 },
             );
-            row.update_header(header.to_owned());
+            row.update_header(header.to_owned(), /*header_is_reasoning*/ false);
             let timer = StatusTimer::default();
             let area = Rect::new(0, 0, 80, 1);
             let before = timer.last_resume_at;

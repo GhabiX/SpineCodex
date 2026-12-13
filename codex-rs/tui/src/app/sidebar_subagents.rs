@@ -457,7 +457,8 @@ impl App {
                 let Ok(parent) = ThreadId::from_string(sender) else {
                     return;
                 };
-                if let Some(activity) = sub_agent_activity_display(item) {
+                let spine_spawn_enabled = self.config.features.enabled(Feature::SpineSpawn);
+                if let Some(activity) = sub_agent_activity_display(item, spine_spawn_enabled) {
                     if self.register_sidebar_agent(parent, activity.thread_id) {
                         self.discover_observed_sidebar_agent(activity.thread_id);
                         self.threads

@@ -45,23 +45,42 @@ impl ChatWidget {
                     StatusDetailsCapitalization::Preserve => trimmed.to_string(),
                 }
             });
-        self.apply_status_indicator_state(StatusIndicatorState {
+        self.update_status_indicator(
             header,
-            header_source: StatusHeaderSource::Standard,
+            StatusHeaderSource::Standard,
             details,
             details_max_lines,
-        })
+        )
     }
 
     pub(super) fn apply_status_indicator_state(&mut self, status: StatusIndicatorState) -> bool {
-        let header_is_reasoning = status.header_source == StatusHeaderSource::Reasoning;
-        self.status_state.set_status(status.clone());
-        let status_indicator_updated = self.bottom_pane.update_status(
-            status.header,
-            header_is_reasoning,
+        self.update_status_indicator(
+            status.header.into(),
+            status.header_source,
             status.details,
-            StatusDetailsCapitalization::Preserve,
             status.details_max_lines,
+        )
+    }
+
+    fn update_status_indicator(
+        &mut self,
+        header: StatusHeader,
+        header_source: StatusHeaderSource,
+        details: Option<String>,
+        details_max_lines: usize,
+    ) -> bool {
+        self.status_state.set_status(StatusIndicatorState {
+            header: header.text.clone(),
+            header_source,
+            details: details.clone(),
+            details_max_lines,
+        });
+        let status_indicator_updated = self.bottom_pane.update_status(
+            header,
+            header_source == StatusHeaderSource::Reasoning,
+            details,
+            StatusDetailsCapitalization::Preserve,
+            details_max_lines,
         );
         let title_uses_status =
             self.local_settings
@@ -95,13 +114,13 @@ impl ChatWidget {
         self.bottom_pane.status_line_area()
     }
 
-    pub(super) fn set_reasoning_status_header(&mut self, header: String) -> bool {
-        self.apply_status_indicator_state(StatusIndicatorState {
-            header,
-            header_source: StatusHeaderSource::Reasoning,
-            details: None,
-            details_max_lines: STATUS_DETAILS_DEFAULT_MAX_LINES,
-        })
+    pub(super) fn set_reasoning_status_header(&mut self, header: impl Into<StatusHeader>) -> bool {
+        self.update_status_indicator(
+            header.into(),
+            StatusHeaderSource::Reasoning,
+            None,
+            STATUS_DETAILS_DEFAULT_MAX_LINES,
+        )
     }
 
     /// Sets the currently rendered footer status-line value.

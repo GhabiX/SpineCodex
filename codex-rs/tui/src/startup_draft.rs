@@ -239,13 +239,18 @@ impl StartupDraftPump {
         }
     }
 
-    pub(crate) fn for_new_session(tui: &Tui, settings: &LocalSettings, cwd: &Path) -> Self {
+    pub(crate) fn for_new_session(
+        tui: &Tui,
+        settings: &LocalSettings,
+        config: &crate::legacy_core::config::Config,
+    ) -> Self {
         let mut draft = Self::new(
             tui,
             StartupDraftInitialScreen::Composer,
             StartupDraftSessionAction::NewWhileRunning,
+            crate::product_brand::ProductBrand::from_config(config),
         );
-        draft.apply_settings(settings, cwd);
+        draft.apply_settings(settings, config.cwd.as_path());
         draft
     }
 

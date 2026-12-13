@@ -763,10 +763,65 @@ impl App {
         });
     }
 
-}
-
-impl super::thread_views::ThreadView {
     pub(super) fn handle_feedback_thread_event(&mut self, event: FeedbackThreadEvent) {
+        self.handle_feedback_thread_event_in_view(/*key*/ None, event);
+    }
+
+    pub(super) fn handle_feedback_thread_event_in_view(
+        &mut self,
+        key: Option<crate::backend_id::ThreadKey>,
+        event: FeedbackThreadEvent,
+    ) {
+        let view = match key {
+            Some(key) => {
+                let Some(view) = self.thread_views.get_mut(key) else {
+                    return;
+                };
+                view
+            }
+            None => self.thread_views.current_mut(),
+        };
+        let chat_widget = &mut view.chat_widget;
+        let spine_generation = match &event {
+            FeedbackThreadEvent::SpineSuccess {
+                thread_id,
+                request_generation,
+                ..
+            } => Some((*thread_id, *request_generation)),
+            FeedbackThreadEvent::SpineFailure {
+                request_generation,
+                draft,
+                ..
+            } => Some((draft.thread_id, *request_generation)),
+            FeedbackThreadEvent::Base { .. } => None,
+        };
+        if let Some((thread_id, request_generation)) = spine_generation {
+            let parked_feedback = key
+                .and(view.parked.as_ref())
+                .and_then(|root| root.spine_feedback);
+            let latest_generation = match parked_feedback {
+                Some(feedback) => Some(feedback.generation),
+                None => self
+                    .spine_feedback_latest_generation
+                    .get(&thread_id)
+                    .copied(),
+            };
+            if latest_generation != Some(request_generation) {
+                tracing::warn!(
+                    %thread_id,
+                    request_generation,
+                    "discarding stale Spine feedback delivery"
+                );
+                return;
+            }
+            if parked_feedback.is_none()
+                && self.spine_feedback_in_flight.get(&thread_id) == Some(&request_generation)
+            {
+                self.spine_feedback_in_flight.remove(&thread_id);
+                chat_widget.set_spine_feedback_in_flight(thread_id, /*in_flight*/ false);
+            }
+        }
+
         match event {
             FeedbackThreadEvent::Base {
                 category,
@@ -775,92 +830,46 @@ impl super::thread_views::ThreadView {
                 result,
             } => match result {
                 Ok(FeedbackReceipt::Uploaded { thread_id }) => {
-                    self.chat_widget
-                        .add_to_history(crate::bottom_pane::feedback_success_cell(
-                            category,
-                            include_logs,
-                            &thread_id,
-                            feedback_audience,
-                        ))
+                    chat_widget.add_to_history(crate::bottom_pane::feedback_success_cell(
+                        category,
+                        include_logs,
+                        &thread_id,
+                        feedback_audience,
+                    ));
                 }
-            Ok(FeedbackReceipt::Saved { path }) => {
-                self.chat_widget
-                    .add_to_history(history_cell::new_info_event(
+                Ok(FeedbackReceipt::Saved { path }) => {
+                    chat_widget.add_to_history(history_cell::new_info_event(
                         format!("Feedback ZIP saved to {path}"),
                         /*hint*/ None,
-                    ))
-            }
-            Err(err) => self
-                .chat_widget
-                .add_to_history(history_cell::new_error_event(err)),
-
+                    ));
+                }
+                Err(err) => chat_widget.add_to_history(history_cell::new_error_event(err)),
             },
-            FeedbackThreadEvent::SpineSuccess {
-                thread_id,
-                request_generation,
-                report_id,
-            } => {
-                if self.spine_feedback_latest_generation.get(&thread_id)
-                    != Some(&request_generation)
-                {
-                    tracing::warn!(
-                        thread_id = %thread_id,
-                        request_generation,
-                        "discarding stale Spine feedback success delivery"
-                    );
-                    return;
-                }
-                self.clear_spine_feedback_in_flight_generation(thread_id, request_generation);
-                self.chat_widget
-                    .add_to_history(spine_feedback_success_cell(&report_id));
+            FeedbackThreadEvent::SpineSuccess { report_id, .. } => {
+                chat_widget.add_to_history(spine_feedback_success_cell(&report_id));
             }
-            FeedbackThreadEvent::SpineFailure {
-                request_generation,
-                draft,
-                error,
-            } => {
-                if self.spine_feedback_latest_generation.get(&draft.thread_id)
-                    != Some(&request_generation)
-                {
-                    tracing::warn!(
-                        thread_id = %draft.thread_id,
-                        request_generation,
-                        "discarding stale Spine feedback failure delivery"
-                    );
-                    return;
-                }
-                self.clear_spine_feedback_in_flight_generation(draft.thread_id, request_generation);
-                self.chat_widget
+            FeedbackThreadEvent::SpineFailure { draft, error, .. } => {
+                chat_widget
                     .reopen_spine_feedback(draft, format!("Could not submit feedback: {error}"));
             }
         }
     }
 
-    fn clear_spine_feedback_in_flight_generation(
-        &mut self,
-        thread_id: ThreadId,
-        request_generation: u64,
-    ) {
-        if self.spine_feedback_in_flight.get(&thread_id) != Some(&request_generation) {
-            return;
-        }
-        self.spine_feedback_in_flight.remove(&thread_id);
-        self.chat_widget
-            .set_spine_feedback_in_flight(thread_id, /*in_flight*/ false);
-    }
-}
-
-impl App {
     pub(super) async fn enqueue_thread_feedback_event(
         &mut self,
         thread_id: ThreadId,
         event: FeedbackThreadEvent,
     ) {
         let store = self.local_thread_event_store(thread_id);
+        let active = self.active_thread_id() == Some(thread_id);
         {
             let mut guard = store.lock().await;
-            guard.replay_may_have_output |= self.active_thread_id() != Some(thread_id);
-            if self.active_thread_id() != Some(thread_id) || event.persists_after_live_delivery() {
+            guard.replay_may_have_output |= !active;
+            if !active && event.is_one_shot_replay() {
+                guard.buffer_feedback_event(event);
+                return;
+            }
+            if !active || event.persists_after_live_delivery() {
                 guard.buffer_feedback_event(event.clone());
             }
         }
@@ -898,7 +907,25 @@ impl App {
         result: Result<String, String>,
     ) {
         let thread_id = draft.thread_id;
-        if self.spine_feedback_in_flight.get(&thread_id) != Some(&request_generation) {
+        let parked_stores = &self.threads.parked_stores;
+        let parked = self.thread_views.iter_mut().find_map(|(key, view)| {
+            let key = key.filter(|key| key.thread_id == thread_id)?;
+            let store = &parked_stores.get(&key)?.store;
+            if !view.receives_from(store) {
+                return None;
+            }
+            let feedback = view.parked.as_mut()?.spine_feedback.as_mut()?;
+            if feedback.generation != request_generation || !feedback.in_flight {
+                return None;
+            }
+            feedback.in_flight = false;
+            view.chat_widget
+                .set_spine_feedback_in_flight(thread_id, /*in_flight*/ false);
+            Some((key, Arc::clone(store)))
+        });
+        if parked.is_none()
+            && self.spine_feedback_in_flight.get(&thread_id) != Some(&request_generation)
+        {
             tracing::warn!(
                 thread_id = %thread_id,
                 request_generation,
@@ -918,7 +945,19 @@ impl App {
                 error,
             },
         };
-        self.enqueue_thread_feedback_event(thread_id, event).await;
+        if let Some((key, store)) = parked {
+            let mut store = store.lock().await;
+            store.replay_may_have_output = true;
+            if event.is_one_shot_replay() {
+                store.buffer_feedback_event(event);
+            } else {
+                store.buffer_feedback_event(event.clone());
+                drop(store);
+                self.handle_feedback_thread_event_in_view(Some(key), event);
+            }
+        } else {
+            self.enqueue_thread_feedback_event(thread_id, event).await;
+        }
     }
 
     /// Process the completed MCP inventory fetch: clear the loading spinner, then

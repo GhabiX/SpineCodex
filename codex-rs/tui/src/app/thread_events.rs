@@ -694,11 +694,15 @@ impl ThreadEventStore {
         self.push_buffered_event(ThreadBufferedEvent::FeedbackSubmission(event));
     }
 
+    pub(super) fn take_spine_feedback_failure(&mut self) -> Option<FeedbackThreadEvent> {
+        self.pending_spine_feedback_failure.take()
+    }
+
     /// Clone replay state, then consume the one-shot failed draft when this
     /// thread next becomes active.
     pub(super) fn snapshot_for_activation(&mut self) -> ThreadEventSnapshot {
         let mut snapshot = self.snapshot();
-        if let Some(failure) = self.pending_spine_feedback_failure.take() {
+        if let Some(failure) = self.take_spine_feedback_failure() {
             snapshot
                 .events
                 .push(ThreadBufferedEvent::FeedbackSubmission(failure));

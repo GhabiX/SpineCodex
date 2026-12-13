@@ -325,6 +325,7 @@ impl ChatWidget {
             flex.push(
                 /*flex*/ 1,
                 RenderableItem::Owned(Box::new(TranscriptAreaRenderable {
+                    bidi_layout: self.bidi_layout,
                     child: cell,
                     top: 1,
                     right: active_cell_right_reserve,

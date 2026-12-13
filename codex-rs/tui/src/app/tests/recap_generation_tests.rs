@@ -617,7 +617,7 @@ async fn temporary_recap_and_title_threads_disable_all_spine_features() -> Resul
     )?;
     app.config.codex_home = codex_home.path().to_path_buf().abs();
     app.config.sqlite = codex_state::SqliteConfig::new_for_testing(codex_home.path().abs());
-    let (app_server, requests, proxy) = start_recording_remote_app_server(&app.config).await?;
+    let (mut app_server, requests, proxy) = start_recording_remote_app_server(&app.config).await?;
 
     let thread_id = ThreadId::new();
     prepare_eligible_recap(&mut app, thread_id).await;
@@ -631,10 +631,11 @@ async fn temporary_recap_and_title_threads_disable_all_spine_features() -> Resul
         "{recap_started:?}"
     );
     app.generate_thread_title(
-        &app_server,
+        &mut app_server,
         thread_id,
         crate::app_event::ThreadTitleDestination::Automatic,
         "Generate a title",
+        /*expected_name*/ None,
     );
     let title_started = tokio::time::timeout(Duration::from_secs(/*secs*/ 5), app_event_rx.recv())
         .await?

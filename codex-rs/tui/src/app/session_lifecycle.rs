@@ -1199,6 +1199,14 @@ impl App {
                 .and_then(|view| view.parked.as_mut())
         {
             root.navigation = std::mem::take(&mut self.threads.agent_navigation);
+            let in_flight = self.spine_feedback_in_flight.remove(&key.thread_id);
+            root.spine_feedback = self
+                .spine_feedback_latest_generation
+                .remove(&key.thread_id)
+                .map(|generation| super::root_view::ParkedSpineFeedback {
+                    generation,
+                    in_flight: in_flight == Some(generation),
+                });
         } else {
             self.threads.agent_navigation.clear();
         }
@@ -1219,7 +1227,9 @@ impl App {
         self.reconnect.startup_cloud_losses.clear();
         self.spine_feedback_in_flight.clear();
         self.spine_feedback_latest_generation.clear();
-        self.chat_widget.clear_spine_feedback_in_flight();
+        if !retain_current {
+            self.chat_widget.clear_spine_feedback_in_flight();
+        }
         if voice_owner.is_none() {
             let side_thread_ids: Vec<_> = self.threads.side_threads.keys().copied().collect();
             for thread_id in side_thread_ids {
@@ -1467,7 +1477,7 @@ impl App {
                 Some(StartupDraftPump::for_new_session(
                     tui,
                     &self.local_settings,
-                    self.chat_widget.config_ref().cwd.as_path(),
+                    self.chat_widget.config_ref(),
                 )),
             ),
             FreshSessionStart::PreserveCurrentView(source) => (source, None),

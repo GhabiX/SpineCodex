@@ -150,7 +150,7 @@ impl App {
                     *last = cell;
                 }
                 if let Some(Overlay::Transcript(transcript)) = &mut self.overlay {
-                    transcript.replace_cells(self.transcript_cells.clone());
+                    transcript.replace_cells(self.thread_views.current().transcript_cells.clone());
                     tui.frame_requester().schedule_frame();
                 }
                 self.finish_required_stream_reflow(tui)?;

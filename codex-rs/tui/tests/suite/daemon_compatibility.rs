@@ -3,6 +3,7 @@
 use super::focus_palette::PtyCodex;
 use super::focus_palette::write_test_config;
 use anyhow::Result;
+use anyhow::ensure;
 use pretty_assertions::assert_eq;
 
 #[test]

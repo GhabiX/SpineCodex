@@ -140,6 +140,7 @@ async fn automatic_tree_history_preserves_deferred_answer_consolidation() -> Res
     app.handle_consolidate_agent_message(
         &mut tui,
         canonical,
+        /*emitted_cells*/ 2,
         ConsolidationScrollbackReflow::Required,
         Some(Box::new(AgentMessageCell::new(
             vec![Line::from("deferred tail")],
@@ -175,7 +176,10 @@ async fn automatic_tree_history_preserves_proposed_plan_consolidation() -> Resul
     app.handle_event(
         &mut tui,
         &mut app_server,
-        AppEvent::ConsolidateProposedPlan(source.into()),
+        AppEvent::ConsolidateProposedPlan(crate::streaming::controller::FinalizedPlan {
+            source: source.to_string(),
+            emitted_cells: 1,
+        }),
     )
     .await?;
     assert_eq!(app.transcript_cells.len(), 3);
@@ -196,7 +200,7 @@ async fn widget_replacement_preserves_feedback_generation_through_replay_and_old
         .set_spine_feedback_in_flight(thread_id, /*in_flight*/ true);
     let replacement = ChatWidget::new_with_app_event(ChatWidgetInit {
         requires_openai_auth: true,
-        local_settings: crate::local_settings::LocalSettings::from(&app.config),
+        local_settings: app.local_settings.clone(),
         config: app.config.clone(),
         frame_requester: crate::tui::FrameRequester::test_dummy(),
         app_event_tx: app.app_event_tx.clone(),
