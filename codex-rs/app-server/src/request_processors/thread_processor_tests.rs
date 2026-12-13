@@ -186,10 +186,10 @@ mod background_terminal_pagination_tests {
 mod thread_processor_behavior_tests {
     #[test]
     fn native_replay_rebuilds_pathless_thread_from_stored_history() -> Result<()> {
-        use codex_protocol::protocol::EventMsg;
         use codex_protocol::models::PermissionProfile;
         use codex_protocol::protocol::AgentMessageEvent;
         use codex_protocol::protocol::AskForApproval;
+        use codex_protocol::protocol::EventMsg;
         use codex_protocol::protocol::SessionSource;
         use codex_protocol::protocol::UserMessageEvent;
         use codex_rollout::RolloutItem;
@@ -261,11 +261,9 @@ mod thread_processor_behavior_tests {
         };
         let fallback_cwd = test_path_buf("/tmp").abs();
 
-        let (mut thread, history) = thread_from_stored_thread(
-            stored_thread,
-            "fallback-provider",
-            &fallback_cwd,
-        );
+        let (mut thread, history) =
+            thread_from_stored_thread(stored_thread, "fallback-provider", &fallback_cwd)
+                .expect("stored thread should convert");
         crate::request_processors::populate_thread_turns_from_history(
             &mut thread,
             &history.expect("stored history").items,
@@ -279,7 +277,11 @@ mod thread_processor_behavior_tests {
         assert_eq!(thread.status, ThreadStatus::NotLoaded);
         assert_eq!(thread.turns.len(), 1);
         assert_eq!(
-            thread.turns[0].items.iter().map(|item| item.payload.clone()).collect::<Vec<_>>(),
+            thread.turns[0]
+                .items
+                .iter()
+                .map(|item| item.payload.clone())
+                .collect::<Vec<_>>(),
             vec![
                 ThreadItemPayload::UserMessage {
                     id: "item-1".into(),

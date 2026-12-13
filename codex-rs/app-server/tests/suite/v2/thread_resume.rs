@@ -2183,6 +2183,8 @@ async fn cold_resume_preserves_profile_id_and_applies_current_definition_across_
     for history_mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
         let codex_home = TempDir::new()?;
         let previous_workspace_root = TempDir::new()?;
+        let workspace_root = AbsolutePathBuf::from_absolute_path(previous_workspace_root.path())?;
+        let expected_workspace_root = LegacyAppPathString::from_abs_path(&workspace_root);
         write_dev_permission_config(&server.uri(), codex_home.path(), ":workspace")?;
         let mut first = TestAppServer::builder()
             .with_codex_home(codex_home.path())
@@ -2212,9 +2214,7 @@ async fn cold_resume_preserves_profile_id_and_applies_current_definition_across_
             DEFAULT_READ_TIMEOUT,
             first.start_turn_and_wait_for_completion(TurnStartParams {
                 thread_id: started.thread.id.clone(),
-                runtime_workspace_roots: Some(vec![AbsolutePathBuf::from_absolute_path(
-                    previous_workspace_root.path(),
-                )?]),
+                runtime_workspace_roots: Some(vec![workspace_root]),
                 input: vec![UserInput::Text {
                     text: "persist selected profile with transient workspace roots".to_string(),
                     text_elements: Vec::new(),
@@ -2238,9 +2238,7 @@ async fn cold_resume_preserves_profile_id_and_applies_current_definition_across_
         );
         assert!(
             live.runtime_workspace_roots
-                .contains(&AbsolutePathBuf::from_absolute_path(
-                    previous_workspace_root.path()
-                )?)
+                .contains(&expected_workspace_root)
         );
 
         // The configured default stays full access, so losing the persisted `dev`
@@ -2311,9 +2309,7 @@ async fn cold_resume_preserves_profile_id_and_applies_current_definition_across_
         assert!(
             resumed
                 .runtime_workspace_roots
-                .contains(&AbsolutePathBuf::from_absolute_path(
-                    previous_workspace_root.path()
-                )?)
+                .contains(&expected_workspace_root)
         );
     }
     Ok(())
@@ -2488,7 +2484,8 @@ async fn cold_resume_permission_overrides_win_over_persisted_profile() -> Result
     SandboxMode::ReadOnly,
     "scoped",
     "",
-    AppSandboxPolicy::ReadOnly { network_access: false };
+    AppSandboxPolicy::ReadOnly { network_access: false },
+    None;
     "repeated resume under scoped writable default"
 ))]
 #[tokio::test]
@@ -2572,13 +2569,13 @@ async fn cold_resume_without_active_permission_profile_restores_base_permissions
             (&expected, AskForApproval::Never),
             "requirements: {requirements}"
         );
+        assert_eq!(
+            response.active_permission_profile,
+            expected_active_profile.map(ActivePermissionProfile::new),
+            "requirements: {requirements}"
+        );
         timeout(DEFAULT_READ_TIMEOUT, mcp.shutdown_gracefully()).await??;
     }
-    assert_eq!(
-        response.active_permission_profile,
-        expected_active_profile.map(ActivePermissionProfile::new),
-        "requirements: {requirements}"
-    );
     Ok(())
 }
 
