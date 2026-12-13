@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use codex_app_server_protocol::McpToolCallResult;
+use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_protocol::ResponseItemId;
 use codex_protocol::ThreadId;
@@ -120,13 +121,13 @@ async fn spine_tree_survives_acknowledged_append_and_cold_history() {
     store.flush_thread(thread_id).await.expect("flush");
     let rollout_path = store.live_rollout_path(thread_id).await.expect("live path");
     // The host owns the discovery metadata; LocalThreadStore owns durable history.
-    let mut metadata = codex_state::ThreadMetadataBuilder::new(
+    let metadata = codex_state::ThreadMetadataBuilder::new(
         thread_id,
         rollout_path.clone(),
         Utc::now(),
         SessionSource::Exec,
-    );
-    metadata.history_mode = ThreadHistoryMode::Paginated;
+    )
+    .with_history_mode(ThreadHistoryMode::Paginated);
     store
         .state_db()
         .await
@@ -164,6 +165,7 @@ async fn spine_tree_survives_acknowledged_append_and_cold_history() {
             sort_direction: SortDirection::Asc,
             sort_key: crate::ItemSortKey::CreatedAtOrdinal,
             after_updated_at_ordinal: None,
+            before_updated_at_ordinal: None,
         })
         .await
         .expect("cold read");
@@ -174,8 +176,8 @@ async fn spine_tree_survives_acknowledged_append_and_cold_history() {
         .collect::<Vec<_>>();
     let trees = restored
         .iter()
-        .filter_map(|item| match item {
-            ThreadItem::SpineTree { snapshot, .. } => Some(snapshot),
+        .filter_map(|item| match &item.payload {
+            ThreadItemPayload::SpineTree { snapshot, .. } => Some(snapshot),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -196,8 +198,8 @@ async fn spine_tree_survives_acknowledged_append_and_cold_history() {
     let legacy_trees = legacy[0]
         .items
         .iter()
-        .filter_map(|item| match item {
-            ThreadItem::SpineTree { snapshot, .. } => Some(snapshot),
+        .filter_map(|item| match &item.payload {
+            ThreadItemPayload::SpineTree { snapshot, .. } => Some(snapshot),
             _ => None,
         })
         .collect::<Vec<_>>();
