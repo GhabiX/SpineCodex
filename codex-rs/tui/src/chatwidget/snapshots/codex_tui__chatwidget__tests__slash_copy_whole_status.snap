@@ -2,7 +2,7 @@
 source: tui/src/chatwidget/tests/slash_commands.rs
 expression: "whole_status.replace(&directory,\n\"[[workspace]]\").replace(crate::version::CODEX_CLI_VERSION, \"VERSION\")"
 ---
->_ OpenAI Codex (vVERSION)
+>_ Spine Codex (vVERSION)
 
   Visit https://chatgpt.com/settings/usage for up-to-date
   information on rate limits and credits
