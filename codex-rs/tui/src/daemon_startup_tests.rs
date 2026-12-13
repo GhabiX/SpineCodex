@@ -20,9 +20,9 @@ fn invocation_overrides_use_embedded_configuration() {
         "tui.fullscreen_transcript=true",
         "tui={fullscreen_transcript=true}",
         "model='test'",
-        ("approvals_reviewer='auto_review'", false),
-        ("approval_policy='on-request'", false),
-        ("sandbox_mode='workspace-write'", false),
+        "approvals_reviewer='auto_review'",
+        "approval_policy='on-request'",
+        "sandbox_mode='workspace-write'",
     ] {
         let overrides = codex_utils_cli::CliConfigOverrides {
             raw_overrides: vec![raw.to_string()],
@@ -31,7 +31,7 @@ fn invocation_overrides_use_embedded_configuration() {
         .unwrap();
         assert_eq!(
             daemon_startup::config_exclusion(&overrides, &LoaderOverrides::default(), false, false,),
-            Some("command-line configuration overrides (-c, --enable, --disable, or --search)"),
+            Some("a command-line configuration override (-c, --enable, or --disable)"),
             "{raw}"
         );
     }

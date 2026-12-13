@@ -49,7 +49,7 @@ impl App {
                 view.chat_widget.handle_history_entry_response(response);
             }
             ThreadBufferedEvent::FeedbackSubmission(feedback) => {
-                view.handle_feedback_thread_event(feedback);
+                self.handle_feedback_thread_event_in_view(Some(key), feedback);
             }
             // Interactive requests are materialized on activation.
             ThreadBufferedEvent::Request(_) => {}
@@ -197,8 +197,6 @@ impl App {
         Some(self.chat_widget.event_sender().scope_event(event))
     }
 
-    /// Replay just the interactive requests still awaiting a reply. Pending requests
-    /// continue to be surfaced by normal foreground routing while their owner is parked.
     pub(super) async fn resume_thread_view_events(&mut self) {
         let Some(id) = self.active_thread_id() else {
             return;
@@ -209,19 +207,23 @@ impl App {
                 .push_back(AppEvent::ResumeQueuedInput(hold));
         }
         if let Some(channel) = self.threads.thread_event_channels.get(&id) {
-            let requests = {
-                let store = channel.store.lock().await;
-                if store.side_parent_pending_status().is_some() {
+            let (requests, feedback_failure) = {
+                let mut store = channel.store.lock().await;
+                let requests = if store.side_parent_pending_status().is_some() {
                     store.pending_replay_requests()
                 } else {
                     Vec::new()
-                }
+                };
+                (requests, store.take_spine_feedback_failure())
             };
             for request in requests {
                 self.handle_thread_event_now_recovering_file_changes(ThreadBufferedEvent::Request(
                     Box::new(request),
                 ))
                 .await;
+            }
+            if let Some(event) = feedback_failure {
+                self.handle_feedback_thread_event(event);
             }
         }
         if !self.rate_limit_refresh_state.has_pending_recovery()

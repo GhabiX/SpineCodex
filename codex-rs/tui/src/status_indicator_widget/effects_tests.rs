@@ -55,6 +55,7 @@ fn hook_status_reflows_at_the_prepared_frame() {
                     "Checking dependencies",
                 )
                 .unwrap(),
+                /*header_is_reasoning*/ true,
             );
             row.prepare_frame(start);
             let width = 30;

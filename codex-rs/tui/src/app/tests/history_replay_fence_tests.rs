@@ -39,11 +39,12 @@ async fn own_queued_reset_preserves_latest_replay_after_another_switch() -> Resu
         for (thread_id, prompt) in [(first, "stale queued prompt"), (second, "current prompt")] {
             app.render_thread_snapshot(
                 &mut tui,
-                &server,
+                &mut server,
                 thread_id,
                 snapshot(thread_id, prompt),
                 /*resume_restored_queue*/ false,
-            )?;
+            )
+            .await?;
         }
         while let Ok(event) = events.try_recv() {
             app.handle_event(&mut tui, &mut server, event).await?;
@@ -72,11 +73,12 @@ async fn later_clear_rejects_already_queued_replay() -> Result<()> {
     let thread_id = ThreadId::new();
     app.render_thread_snapshot(
         &mut tui,
-        &server,
+        &mut server,
         thread_id,
         snapshot(thread_id, "cleared queued prompt"),
         /*resume_restored_queue*/ false,
-    )?;
+    )
+    .await?;
     app.reset_transcript_state_after_clear();
     let mut skills_requests = 0;
     while let Ok(event) = events.try_recv() {
@@ -84,8 +86,11 @@ async fn later_clear_rejects_already_queued_replay() -> Result<()> {
             // Snapshot selection also requests native skill discovery. This fixture
             // has no live server thread; verify that request without dispatching it
             // as an active-thread operation and manufacturing an unrelated error cell.
-            AppEvent::CodexOp(Op::ListSkills { cwds, force_reload }) => {
-                assert_eq!(cwds, vec![test_path_buf("/tmp/replay")]);
+            AppEvent::CodexOp(Op::ListSkills { cwd, force_reload }) => {
+                assert_eq!(
+                    cwd,
+                    codex_utils_path_uri::PathUri::from(test_path_buf("/tmp/replay").abs())
+                );
                 assert!(force_reload);
                 skills_requests += 1;
             }

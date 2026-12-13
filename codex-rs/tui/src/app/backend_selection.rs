@@ -215,7 +215,7 @@ impl App {
                 *fresh_draft = Some(StartupDraftPump::for_new_session(
                     tui,
                     &settings.local_settings,
-                    settings.config.cwd.as_path(),
+                    &settings.config,
                 ));
                 (name, None, None)
             }

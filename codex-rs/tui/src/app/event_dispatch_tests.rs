@@ -80,6 +80,7 @@ fn turn_started(thread_id: ThreadId, turn_id: &str) -> ServerNotification {
         thread_id: thread_id.to_string(),
         turn: Turn {
             id: turn_id.to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             items_view: codex_app_server_protocol::TurnItemsView::Full,
             items: Vec::new(),
@@ -106,6 +107,7 @@ fn turn_completed(thread_id: ThreadId, turn_id: &str) -> ServerNotification {
         thread_id: thread_id.to_string(),
         turn: Turn {
             id: turn_id.to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             items_view: codex_app_server_protocol::TurnItemsView::Full,
             items: Vec::new(),
@@ -149,8 +151,8 @@ async fn register_running_thread(app: &mut App, thread_id: ThreadId, turn_id: &s
         .lock()
         .await
         .push_notification(turn_started(thread_id, turn_id));
-    app.thread_event_channels.insert(thread_id, channel);
-    app.agent_navigation.upsert(
+    app.threads.thread_event_channels.insert(thread_id, channel);
+    app.threads.agent_navigation.upsert(
         thread_id,
         /*agent_nickname*/ None,
         Some("worker".to_string()),
@@ -189,8 +191,9 @@ async fn resumed_settled_spawn_stays_hidden_across_picker_refreshes() -> Result<
         let descendant_thread_id = ThreadId::new();
         let native_thread_id = ThreadId::new();
         app.primary_thread_id = Some(parent_thread_id);
-        app.active_thread_id = Some(parent_thread_id);
-        app.agent_navigation.upsert(
+        app.ensure_thread_channel(parent_thread_id);
+        app.bind_thread_view(Some(parent_thread_id));
+        app.threads.agent_navigation.upsert(
             parent_thread_id,
             /*agent_nickname*/ None,
             /*agent_role*/ None,
@@ -212,6 +215,7 @@ async fn resumed_settled_spawn_stays_hidden_across_picker_refreshes() -> Result<
             originator: None,
             environments: None,
             daybreak_enabled: None,
+            daybreak_program_propagation_enrolled: None,
             id: thread_id.to_string(),
             extra: None,
             session_id: thread_id.to_string(),
@@ -231,7 +235,7 @@ async fn resumed_settled_spawn_stays_hidden_across_picker_refreshes() -> Result<
             recency_at: Some(2),
             status: ThreadStatus::NotLoaded,
             path: None,
-            cwd: app.config.cwd.clone(),
+            cwd: app.config.cwd.clone().into(),
             cli_version: "0.0.0".to_string(),
             source: codex_app_server_protocol::SessionSource::SubAgent(
                 SubAgentSource::ThreadSpawn {
@@ -255,6 +259,7 @@ async fn resumed_settled_spawn_stays_hidden_across_picker_refreshes() -> Result<
         let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
         if refresh_before_snapshot {
             let request_id = app
+                .threads
                 .agent_navigation
                 .begin_picker_refresh(parent_thread_id)
                 .expect("new picker refresh");
@@ -284,19 +289,34 @@ async fn resumed_settled_spawn_stays_hidden_across_picker_refreshes() -> Result<
         .await?;
         handle_next_projection(&mut app, &mut app_event_rx, &mut tui, &mut app_server).await?;
 
-        assert!(app.agent_navigation.get(&child_thread_id).is_none());
-        assert!(app.agent_navigation.get(&grandchild_thread_id).is_none());
-        assert!(app.agent_navigation.get(&descendant_thread_id).is_none());
+        assert!(app.threads.agent_navigation.get(&child_thread_id).is_none());
+        assert!(
+            app.threads
+                .agent_navigation
+                .get(&grandchild_thread_id)
+                .is_none()
+        );
+        assert!(
+            app.threads
+                .agent_navigation
+                .get(&descendant_thread_id)
+                .is_none()
+        );
         assert!(app.settling_spine_spawn_threads.is_empty());
-        assert!(!app.thread_event_channels.contains_key(&child_thread_id));
+        assert!(
+            !app.threads
+                .thread_event_channels
+                .contains_key(&child_thread_id)
+        );
         if refresh_before_snapshot {
             assert_eq!(
-                app.agent_navigation.ordered_thread_ids(),
+                app.threads.agent_navigation.ordered_thread_ids(),
                 vec![parent_thread_id, native_thread_id]
             );
         }
 
         let request_id = app
+            .threads
             .agent_navigation
             .begin_picker_refresh(parent_thread_id)
             .expect("new picker refresh");
@@ -314,11 +334,11 @@ async fn resumed_settled_spawn_stays_hidden_across_picker_refreshes() -> Result<
         )
         .await?;
         assert_eq!(
-            app.agent_navigation.ordered_thread_ids(),
+            app.threads.agent_navigation.ordered_thread_ids(),
             vec![parent_thread_id, native_thread_id]
         );
         assert_eq!(
-            app.agent_navigation.get(&native_thread_id),
+            app.threads.agent_navigation.get(&native_thread_id),
             Some(&crate::multi_agents::AgentPickerThreadEntry {
                 agent_nickname: None,
                 agent_role: None,
@@ -327,7 +347,11 @@ async fn resumed_settled_spawn_stays_hidden_across_picker_refreshes() -> Result<
                 is_closed: true,
             })
         );
-        assert!(app.agent_navigation.is_parent_owned(native_thread_id));
+        assert!(
+            app.threads
+                .agent_navigation
+                .is_parent_owned(native_thread_id)
+        );
         insta::allow_duplicates! {
             insta::assert_snapshot!(
             render_bottom_popup(&app.chat_widget, /*width*/ 80)
@@ -363,7 +387,7 @@ async fn settled_spawn_retires_nested_subtree_and_fences_late_activity() -> Resu
     register_running_thread(&mut app, child_thread_id, "turn-child").await;
     register_running_thread(&mut app, grandchild_thread_id, "turn-grandchild").await;
     register_running_thread(&mut app, native_thread_id, "turn-native").await;
-    app.agent_navigation.mark_closed(native_thread_id);
+    app.threads.agent_navigation.mark_closed(native_thread_id);
 
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
@@ -406,12 +430,15 @@ async fn settled_spawn_retires_nested_subtree_and_fences_late_activity() -> Resu
     handle_next_projection(&mut app, &mut app_event_rx, &mut tui, &mut app_server).await?;
 
     assert_eq!(
-        app.agent_navigation.ordered_thread_ids(),
+        app.threads.agent_navigation.ordered_thread_ids(),
         vec![parent_thread_id, native_thread_id]
     );
     assert!(
-        app.thread_event_channels.contains_key(&child_thread_id)
+        app.threads
+            .thread_event_channels
+            .contains_key(&child_thread_id)
             && app
+                .threads
                 .thread_event_channels
                 .contains_key(&grandchild_thread_id)
             && app.settling_spine_spawn_threads.get(&child_thread_id) == Some(&parent_thread_id)
@@ -419,9 +446,14 @@ async fn settled_spawn_retires_nested_subtree_and_fences_late_activity() -> Resu
                 == Some(&parent_thread_id),
         "settled children stay hidden but drain their own FIFO streams"
     );
-    assert!(app.thread_event_channels.contains_key(&native_thread_id));
     assert!(
-        app.agent_navigation
+        app.threads
+            .thread_event_channels
+            .contains_key(&native_thread_id)
+    );
+    assert!(
+        app.threads
+            .agent_navigation
             .get(&native_thread_id)
             .is_some_and(|entry| entry.is_closed)
     );
@@ -450,9 +482,14 @@ async fn settled_spawn_retires_nested_subtree_and_fences_late_activity() -> Resu
         turn_completed(child_thread_id, "turn-child"),
     )
     .await?;
-    assert!(!app.thread_event_channels.contains_key(&child_thread_id));
     assert!(
-        app.thread_event_channels
+        !app.threads
+            .thread_event_channels
+            .contains_key(&child_thread_id)
+    );
+    assert!(
+        app.threads
+            .thread_event_channels
             .contains_key(&grandchild_thread_id)
     );
 
@@ -462,13 +499,26 @@ async fn settled_spawn_retires_nested_subtree_and_fences_late_activity() -> Resu
     )
     .await?;
     assert!(app.settling_spine_spawn_threads.is_empty());
-    assert!(!app.thread_event_channels.contains_key(&child_thread_id));
     assert!(
-        !app.thread_event_channels
+        !app.threads
+            .thread_event_channels
+            .contains_key(&child_thread_id)
+    );
+    assert!(
+        !app.threads
+            .thread_event_channels
             .contains_key(&grandchild_thread_id)
     );
-    assert!(app.abandoned_side_threads.contains(&child_thread_id));
-    assert!(app.abandoned_side_threads.contains(&grandchild_thread_id));
+    assert!(
+        app.threads
+            .abandoned_side_threads
+            .contains(&child_thread_id)
+    );
+    assert!(
+        app.threads
+            .abandoned_side_threads
+            .contains(&grandchild_thread_id)
+    );
 
     app.enqueue_thread_notification(
         grandchild_thread_id,
@@ -476,11 +526,17 @@ async fn settled_spawn_retires_nested_subtree_and_fences_late_activity() -> Resu
     )
     .await?;
     assert!(
-        !app.thread_event_channels
+        !app.threads
+            .thread_event_channels
             .contains_key(&grandchild_thread_id),
         "late descendant activity must not recreate a retired thread channel"
     );
-    assert!(app.agent_navigation.get(&grandchild_thread_id).is_none());
+    assert!(
+        app.threads
+            .agent_navigation
+            .get(&grandchild_thread_id)
+            .is_none()
+    );
 
     app_server.shutdown().await?;
     Ok(())
@@ -511,7 +567,11 @@ async fn settled_spawn_without_a_child_channel_drains_until_its_fifo_barrier() -
             ),
         });
     handle_next_projection(&mut app, &mut app_event_rx, &mut tui, &mut app_server).await?;
-    assert!(!app.thread_event_channels.contains_key(&child_thread_id));
+    assert!(
+        !app.threads
+            .thread_event_channels
+            .contains_key(&child_thread_id)
+    );
 
     app.app_event_tx.send(AppEvent::UpsertSpineTreeCell {
         snapshot: tree_snapshot(
@@ -524,13 +584,21 @@ async fn settled_spawn_without_a_child_channel_drains_until_its_fifo_barrier() -
     });
     handle_next_projection(&mut app, &mut app_event_rx, &mut tui, &mut app_server).await?;
 
-    assert!(app.agent_navigation.get(&child_thread_id).is_none());
+    assert!(app.threads.agent_navigation.get(&child_thread_id).is_none());
     assert_eq!(
         app.settling_spine_spawn_threads.get(&child_thread_id),
         Some(&parent_thread_id)
     );
-    assert!(!app.abandoned_side_threads.contains(&child_thread_id));
-    assert!(!app.thread_event_channels.contains_key(&child_thread_id));
+    assert!(
+        !app.threads
+            .abandoned_side_threads
+            .contains(&child_thread_id)
+    );
+    assert!(
+        !app.threads
+            .thread_event_channels
+            .contains_key(&child_thread_id)
+    );
 
     app.enqueue_thread_notification(
         child_thread_id,
@@ -541,7 +609,11 @@ async fn settled_spawn_without_a_child_channel_drains_until_its_fifo_barrier() -
         ),
     )
     .await?;
-    assert!(app.thread_event_channels.contains_key(&child_thread_id));
+    assert!(
+        app.threads
+            .thread_event_channels
+            .contains_key(&child_thread_id)
+    );
     let rendered = rendered_tree(
         app.spine_tree_views
             .get(&parent_thread_id)
@@ -557,19 +629,31 @@ async fn settled_spawn_without_a_child_channel_drains_until_its_fifo_barrier() -
         turn_completed(child_thread_id, "turn-child"),
     )
     .await?;
-    assert!(!app.thread_event_channels.contains_key(&child_thread_id));
+    assert!(
+        !app.threads
+            .thread_event_channels
+            .contains_key(&child_thread_id)
+    );
     assert!(
         !app.settling_spine_spawn_threads
             .contains_key(&child_thread_id)
     );
-    assert!(app.abandoned_side_threads.contains(&child_thread_id));
+    assert!(
+        app.threads
+            .abandoned_side_threads
+            .contains(&child_thread_id)
+    );
 
     app.enqueue_thread_notification(
         child_thread_id,
         agent_message_delta(child_thread_id, "turn-late", "must stay fenced"),
     )
     .await?;
-    assert!(!app.thread_event_channels.contains_key(&child_thread_id));
+    assert!(
+        !app.threads
+            .thread_event_channels
+            .contains_key(&child_thread_id)
+    );
     assert!(
         !rendered_tree(
             app.spine_tree_views
@@ -621,23 +705,39 @@ async fn alternate_terminal_barriers_finish_hidden_spawn_retirement() -> Result<
             app.settling_spine_spawn_threads.get(&child_thread_id),
             Some(&parent_thread_id)
         );
-        assert!(!app.abandoned_side_threads.contains(&child_thread_id));
+        assert!(
+            !app.threads
+                .abandoned_side_threads
+                .contains(&child_thread_id)
+        );
 
         app.enqueue_thread_notification(child_thread_id, barrier(child_thread_id))
             .await?;
-        assert!(!app.thread_event_channels.contains_key(&child_thread_id));
+        assert!(
+            !app.threads
+                .thread_event_channels
+                .contains_key(&child_thread_id)
+        );
         assert!(
             !app.settling_spine_spawn_threads
                 .contains_key(&child_thread_id)
         );
-        assert!(app.abandoned_side_threads.contains(&child_thread_id));
+        assert!(
+            app.threads
+                .abandoned_side_threads
+                .contains(&child_thread_id)
+        );
 
         app.enqueue_thread_notification(
             child_thread_id,
             agent_message_delta(child_thread_id, "turn-late", "must stay fenced"),
         )
         .await?;
-        assert!(!app.thread_event_channels.contains_key(&child_thread_id));
+        assert!(
+            !app.threads
+                .thread_event_channels
+                .contains_key(&child_thread_id)
+        );
 
         app_server.shutdown().await?;
     }
@@ -674,8 +774,12 @@ async fn incomplete_spawn_cleanup_retires_cancelled_branch() -> Result<()> {
         });
     handle_next_projection(&mut app, &mut app_event_rx, &mut tui, &mut app_server).await?;
 
-    assert!(app.agent_navigation.get(&child_thread_id).is_none());
-    assert!(app.thread_event_channels.contains_key(&child_thread_id));
+    assert!(app.threads.agent_navigation.get(&child_thread_id).is_none());
+    assert!(
+        app.threads
+            .thread_event_channels
+            .contains_key(&child_thread_id)
+    );
     assert_eq!(
         app.settling_spine_spawn_threads.get(&child_thread_id),
         Some(&parent_thread_id)
@@ -686,8 +790,16 @@ async fn incomplete_spawn_cleanup_retires_cancelled_branch() -> Result<()> {
         turn_completed(child_thread_id, "turn-child"),
     )
     .await?;
-    assert!(!app.thread_event_channels.contains_key(&child_thread_id));
-    assert!(app.abandoned_side_threads.contains(&child_thread_id));
+    assert!(
+        !app.threads
+            .thread_event_channels
+            .contains_key(&child_thread_id)
+    );
+    assert!(
+        app.threads
+            .abandoned_side_threads
+            .contains(&child_thread_id)
+    );
     assert!(
         !app.spine_tree_views
             .get(&parent_thread_id)
@@ -826,7 +938,7 @@ async fn discarded_side_thread_rejects_queued_and_late_projections() -> Result<(
     let parent_thread_id = ThreadId::new();
     let side_thread_id = ThreadId::new();
     app.primary_thread_id = Some(parent_thread_id);
-    app.side_threads.insert(
+    app.threads.side_threads.insert(
         side_thread_id,
         crate::app::side::SideThreadState::new(parent_thread_id),
     );
@@ -835,7 +947,7 @@ async fn discarded_side_thread_rejects_queued_and_late_projections() -> Result<(
     app.app_event_tx.send(AppEvent::UpsertSpineTreeCell {
         snapshot: tree_snapshot(side_thread_id, "turn-side", 1, "queued", Vec::new()),
     });
-    app.abandoned_side_threads.insert(side_thread_id);
+    app.threads.abandoned_side_threads.insert(side_thread_id);
     app.discard_thread_local_state(side_thread_id).await;
 
     let mut tui = crate::tui::test_support::make_test_tui()?;
@@ -854,8 +966,12 @@ async fn discarded_side_thread_rejects_queued_and_late_projections() -> Result<(
         )),
     )
     .await?;
-    assert!(!app.thread_event_channels.contains_key(&side_thread_id));
-    assert!(app.agent_navigation.get(&side_thread_id).is_none());
+    assert!(
+        !app.threads
+            .thread_event_channels
+            .contains_key(&side_thread_id)
+    );
+    assert!(app.threads.agent_navigation.get(&side_thread_id).is_none());
     assert!(app_event_rx.try_recv().is_err());
 
     app_server.shutdown().await?;

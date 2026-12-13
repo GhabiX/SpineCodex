@@ -19,12 +19,19 @@ pub(super) struct RootContext {
     pub(super) parked_at: std::time::Instant,
     feedback_audience: FeedbackAudience,
     pub(super) navigation: AgentNavigationState,
+    pub(super) spine_feedback: Option<ParkedSpineFeedback>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ParkedSpineFeedback {
+    pub(super) generation: u64,
+    pub(super) in_flight: bool,
 }
 
 pub(super) struct LoadedRoot {
-    store: Arc<Mutex<ThreadEventStore>>,
-    session: ThreadSessionState,
-    runtime: RuntimeOverrides,
+    pub(super) store: Arc<Mutex<ThreadEventStore>>,
+    pub(super) session: ThreadSessionState,
+    pub(super) runtime: RuntimeOverrides,
 }
 
 impl BackendSettings {
@@ -139,6 +146,7 @@ impl App {
             parked_at: std::time::Instant::now(),
             feedback_audience: self.feedback_audience,
             navigation: AgentNavigationState::default(),
+            spine_feedback: None,
         });
         if let Some(view) = self.thread_views.get_mut(key) {
             view.parked = root;
@@ -384,6 +392,14 @@ impl App {
             self.model_catalog = view.chat_widget.model_catalog();
         }
         self.feedback_audience = root.feedback_audience;
+        if let Some(feedback) = root.spine_feedback {
+            self.spine_feedback_latest_generation
+                .insert(id, feedback.generation);
+            if feedback.in_flight {
+                self.spine_feedback_in_flight
+                    .insert(id, feedback.generation);
+            }
+        }
         self.threads.agent_navigation = root.navigation;
         self.primary_thread_id = Some(id);
         self.threads.overview.hidden_threads.remove(&id);

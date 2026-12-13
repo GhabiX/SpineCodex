@@ -681,6 +681,7 @@ fn generic_child_completion_is_not_terminal_authority() {
         thread_id: "child".to_string(),
         turn: Turn {
             id: "turn-1".to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             items: Vec::new(),
             items_view: Default::default(),

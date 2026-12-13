@@ -200,6 +200,7 @@ async fn append_prompt_edit_turn(
     for item in [
         RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_id: turn_id.into(),
+            client_turn_id: None,
             root_turn_id: None,
             turn_attribution: None,
             trace_id: None,
@@ -221,6 +222,7 @@ async fn append_prompt_edit_turn(
         })),
         RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
             turn_id: turn_id.into(),
+            client_turn_id: None,
             root_turn_id: None,
             last_agent_message: None,
             error: None,
@@ -286,7 +288,12 @@ async fn prompt_edit_reverts_buffered_turn_and_preserves_attachments() -> Result
             &app.local_settings,
             config.clone(),
             source_thread_id,
-            crate::app_server_session::ResumeModelSettings::OverrideFromCurrentConfig,
+            crate::app_server_session::ResumeModelSettings::Launch {
+                model: config.model.clone(),
+                effort: config
+                    .model_reasoning_effort
+                    .map(|effort| serde_json::json!(effort)),
+            },
         )
         .await?;
     let selected_turn = started.turns[1].clone();
@@ -294,6 +301,7 @@ async fn prompt_edit_reverts_buffered_turn_and_preserves_attachments() -> Result
         .await?;
     {
         let mut store = app
+            .threads
             .thread_event_channels
             .get(&source_thread_id)
             .expect("source thread event channel")
@@ -463,7 +471,12 @@ async fn prompt_edit_before_first_prompt_reverts_current_thread() -> Result<()> 
             &app.local_settings,
             config.clone(),
             source_thread_id,
-            crate::app_server_session::ResumeModelSettings::OverrideFromCurrentConfig,
+            crate::app_server_session::ResumeModelSettings::Launch {
+                model: config.model.clone(),
+                effort: config
+                    .model_reasoning_effort
+                    .map(|effort| serde_json::json!(effort)),
+            },
         )
         .await?;
     let selected_turn = started.turns[0].clone();
@@ -471,6 +484,7 @@ async fn prompt_edit_before_first_prompt_reverts_current_thread() -> Result<()> 
         .await?;
     {
         let mut store = app
+            .threads
             .thread_event_channels
             .get(&source_thread_id)
             .expect("source thread event channel")
@@ -1515,14 +1529,16 @@ async fn reset_thread_event_state_aborts_listener_tasks() {
 }
 
 #[tokio::test]
-async fn spine_projection_fifo_is_independent_of_full_thread_channel() -> Result<()> {
+async fn spine_projection_fifo_is_independent_of_replay_buffer_capacity() -> Result<()> {
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let thread_id = ThreadId::new();
     app.primary_thread_id = Some(thread_id);
-    app.thread_event_channels
+    app.threads
+        .thread_event_channels
         .insert(thread_id, ThreadEventChannel::new(/*capacity*/ 1));
-    app.set_thread_active(thread_id, /*active*/ true).await;
-    app.thread_event_channels
+    app.bind_thread_view(Some(thread_id));
+    app.threads
+        .thread_event_channels
         .get(&thread_id)
         .unwrap()
         .store
@@ -1585,8 +1601,9 @@ async fn record_test_running_agent(app: &mut App, thread_id: ThreadId) {
         .lock()
         .await
         .push_notification(turn_started_notification(thread_id, "turn-running"));
-    app.thread_event_channels.insert(thread_id, channel);
-    app.agent_navigation
+    app.threads.thread_event_channels.insert(thread_id, channel);
+    app.threads
+        .agent_navigation
         .record_sub_agent_activity(SubAgentActivityDisplay {
             thread_id,
             agent_path: "/root/spine-child".to_string(),
@@ -1599,9 +1616,10 @@ async fn native_agent_picker_shows_spine_spawn_summary() -> Result<()> {
     let mut app = make_test_app().await;
     let mut app_server =
         crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
-    let parent_thread_id = ThreadId::new();
-    let child_thread_id = ThreadId::new();
-    app.active_thread_id = Some(parent_thread_id);
+    let parent_thread_id = ThreadId::from_string("00000000-0000-0000-0000-000000000001")?;
+    let child_thread_id = ThreadId::from_string("00000000-0000-0000-0000-000000000002")?;
+    app.ensure_thread_channel(parent_thread_id);
+    app.bind_thread_view(Some(parent_thread_id));
     app.chat_widget
         .handle_thread_session_quiet(test_thread_session(
             parent_thread_id,
@@ -1735,7 +1753,7 @@ async fn late_spawn_progress_does_not_revive_interrupted_turn_overlay() -> Resul
             .get(&parent_thread_id)
             .is_some_and(|state| state.has_spawn_call("spawn-old"))
     );
-    assert!(app.agent_navigation.get(&child_thread_id).is_none());
+    assert!(app.threads.agent_navigation.get(&child_thread_id).is_none());
 
     app.enqueue_thread_notification(
         parent_thread_id,
@@ -1770,7 +1788,7 @@ async fn late_spawn_progress_does_not_revive_interrupted_turn_overlay() -> Resul
             .get(&parent_thread_id)
             .is_some_and(|state| state.has_spawn_call("spawn-old"))
     );
-    assert!(app.agent_navigation.get(&child_thread_id).is_none());
+    assert!(app.threads.agent_navigation.get(&child_thread_id).is_none());
 
     app_server.shutdown().await.expect("app server shutdown");
     Ok(())

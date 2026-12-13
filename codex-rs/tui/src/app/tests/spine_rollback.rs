@@ -46,11 +46,7 @@ fn submit_user_turn(
 
 fn drain_active_thread_events(app: &mut App) -> bool {
     let mut drained = false;
-    while let Some(event) = app
-        .active_thread_rx
-        .as_mut()
-        .and_then(|receiver| receiver.try_recv().ok())
-    {
+    while let Some(event) = app.pop_active_thread_event() {
         drained = true;
         app.handle_thread_event_now(event);
     }
@@ -306,6 +302,7 @@ spine_jit = true
     );
     {
         let store = app
+            .threads
             .thread_event_channels
             .get(&source_thread_id)
             .expect("source thread event channel")

@@ -705,7 +705,7 @@ fn ps_output_empty_snapshot() {
 
 #[tokio::test]
 async fn session_info_availability_nux_tooltip_snapshot() {
-    let config = test_config().await;
+    let mut config = test_config().await;
     config
         .features
         .disable(Feature::SpineJit)

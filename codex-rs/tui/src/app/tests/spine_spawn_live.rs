@@ -80,6 +80,7 @@ fn turn_started(thread_id: ThreadId, turn_id: &str) -> ServerNotification {
         thread_id: thread_id.to_string(),
         turn: Turn {
             id: turn_id.to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             items_view: codex_app_server_protocol::TurnItemsView::Full,
             items: Vec::new(),
@@ -136,11 +137,7 @@ fn spawn_progress(
 
 fn drain_active_thread_events(app: &mut App) -> bool {
     let mut drained = false;
-    while let Some(event) = app
-        .active_thread_rx
-        .as_mut()
-        .and_then(|receiver| receiver.try_recv().ok())
-    {
+    while let Some(event) = app.pop_active_thread_event() {
         drained = true;
         app.handle_thread_event_now(event);
     }
@@ -248,7 +245,9 @@ async fn projection_order_case(progress_first: bool) -> Result<String> {
         .lock()
         .await
         .push_notification(turn_started(parent_thread_id, turn_id));
-    app.thread_event_channels.insert(parent_thread_id, channel);
+    app.threads
+        .thread_event_channels
+        .insert(parent_thread_id, channel);
 
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
@@ -330,7 +329,7 @@ async fn interacted_activity_case(spine_spawn: bool) -> Result<()> {
     ));
     if spine_spawn {
         assert_eq!(
-            app.agent_navigation.get(&thread_id),
+            app.threads.agent_navigation.get(&thread_id),
             Some(&AgentPickerThreadEntry {
                 agent_nickname: None,
                 agent_role: None,
@@ -340,7 +339,7 @@ async fn interacted_activity_case(spine_spawn: bool) -> Result<()> {
             })
         );
     } else {
-        assert_eq!(app.agent_navigation.get(&thread_id), None);
+        assert_eq!(app.threads.agent_navigation.get(&thread_id), None);
         for (id, kind) in [
             ("start", SubAgentActivityKind::Started),
             ("complete", SubAgentActivityKind::Completed),
@@ -352,14 +351,14 @@ async fn interacted_activity_case(spine_spawn: bool) -> Result<()> {
             ));
         }
     }
-    app.agent_navigation.mark_closed(thread_id);
+    app.threads.agent_navigation.mark_closed(thread_id);
     app.cache_collab_receiver_threads_for_notification(&activity(
         "interaction-2",
         SubAgentActivityKind::Interacted,
         "/root/renamed-child",
     ));
     assert_eq!(
-        app.agent_navigation.get(&thread_id),
+        app.threads.agent_navigation.get(&thread_id),
         Some(&AgentPickerThreadEntry {
             agent_nickname: None,
             agent_role: None,
@@ -697,9 +696,17 @@ max_concurrent_threads_per_session = 3
         "{rendered}"
     );
     for child_thread_id in child_thread_ids {
-        assert!(app.agent_navigation.get(&child_thread_id).is_none());
-        assert!(!app.thread_event_channels.contains_key(&child_thread_id));
-        assert!(app.abandoned_side_threads.contains(&child_thread_id));
+        assert!(app.threads.agent_navigation.get(&child_thread_id).is_none());
+        assert!(
+            !app.threads
+                .thread_event_channels
+                .contains_key(&child_thread_id)
+        );
+        assert!(
+            app.threads
+                .abandoned_side_threads
+                .contains(&child_thread_id)
+        );
     }
     assert_eq!(
         matching_request_count(
@@ -746,8 +753,8 @@ async fn spawn_progress_admits_immediate_child_activity_before_projection_and_ig
     let child = ThreadId::new();
     let unknown = ThreadId::new();
     app.primary_thread_id = Some(parent);
-    app.chat_widget
-        .handle_thread_session_quiet(test_thread_session(parent, app.config.cwd.to_path_buf()));
+    let session = test_thread_session(parent, app.config.cwd.to_path_buf());
+    app.chat_widget.handle_thread_session_quiet(session);
     app.ensure_thread_channel(parent)
         .store
         .lock()
@@ -790,7 +797,7 @@ async fn spawn_progress_admits_immediate_child_activity_before_projection_and_ig
         app.spine_tree_views.is_empty(),
         "UI projection must still be queued"
     );
-    assert!(!app.thread_event_channels.contains_key(&unknown));
+    assert!(!app.threads.thread_event_channels.contains_key(&unknown));
     let notifications = app
         .spine_activity_seed_notifications(child)
         .await
@@ -812,7 +819,7 @@ async fn spawn_progress_admits_immediate_child_activity_before_projection_and_ig
     )
     .await;
     drain_app_events(&mut app, &mut app_event_rx, &mut tui, &mut app_server).await?;
-    assert!(app.abandoned_side_threads.contains(&child));
+    assert!(app.threads.abandoned_side_threads.contains(&child));
     for notification in [
         turn_started(child, "late-turn"),
         turn_completed_notification(child, "late-turn", TurnStatus::Completed),
@@ -824,8 +831,8 @@ async fn spawn_progress_admits_immediate_child_activity_before_projection_and_ig
         .await;
     }
     drain_app_events(&mut app, &mut app_event_rx, &mut tui, &mut app_server).await?;
-    assert!(!app.thread_event_channels.contains_key(&child));
-    assert!(app.agent_navigation.get(&child).is_none());
+    assert!(!app.threads.thread_event_channels.contains_key(&child));
+    assert!(app.threads.agent_navigation.get(&child).is_none());
     app_server.shutdown().await?;
     Ok(())
 }
@@ -857,11 +864,11 @@ async fn stale_spawn_progress_does_not_admit_unowned_child_events() -> Result<()
     drain_app_events(&mut app, &mut app_event_rx, &mut tui, &mut app_server).await?;
     app_server.shutdown().await?;
     assert!(
-        !app.thread_event_channels.contains_key(&child),
+        !app.threads.thread_event_channels.contains_key(&child),
         "stale progress must not register an unknown child"
     );
     assert!(!app.terminal_spine_spawn_threads.contains(&child));
-    assert!(!app.agent_navigation.is_parent_owned(child));
+    assert!(!app.threads.agent_navigation.is_parent_owned(child));
     Ok(())
 }
 
@@ -881,20 +888,21 @@ async fn superseded_thread_switch_replay_does_not_publish_old_history_with_live_
         (second, "stale second replay"),
         (first, "latest first replay"),
     ] {
-        app.active_thread_id = Some(thread_id);
         app.ensure_thread_channel(thread_id)
             .store
             .lock()
             .await
             .push_notification(turn_started(thread_id, "live-turn"));
+        app.bind_thread_view(Some(thread_id));
         app.render_thread_snapshot(
             &mut tui,
-            &app_server,
+            &mut app_server,
             thread_id,
             ThreadEventSnapshot {
                 session: Some(test_thread_session(thread_id, app.config.cwd.to_path_buf())),
                 turns: vec![Turn {
                     id: "replay-turn".to_string(),
+                    client_turn_id: None,
                     root_turn_id: None,
                     items_view: Default::default(),
                     items: vec![codex_app_server_protocol::ThreadItem::untimed(codex_app_server_protocol::ThreadItemPayload::UserMessage {
@@ -917,7 +925,8 @@ async fn superseded_thread_switch_replay_does_not_publish_old_history_with_live_
                 input_state: None,
             },
             /*resume_restored_queue*/ false,
-        )?;
+        )
+        .await?;
         app.handle_app_server_event(
             &app_server,
             AppServerEvent::ServerNotification(Box::new(ServerNotification::SpineTreeUpdated(
@@ -946,9 +955,9 @@ async fn superseded_thread_switch_replay_does_not_publish_old_history_with_live_
 #[tokio::test]
 async fn native_resume_replay_header_releases_startup_input_gate_only_for_current_epoch()
 -> Result<()> {
-    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
+    let (mut app, mut tui, mut app_event_rx) =
+        super::view_routing_tests::make_routed_test_app().await?;
     let thread_id = ThreadId::new();
-    let mut tui = crate::tui::test_support::make_test_tui()?;
     let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     while app_event_rx.try_recv().is_ok() {}
     for message in ["superseded startup history", "current startup history"] {
@@ -956,6 +965,7 @@ async fn native_resume_replay_header_releases_startup_input_gate_only_for_curren
             test_thread_session(thread_id, app.config.cwd.to_path_buf()),
             vec![Turn {
                 id: "startup-replay".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: Default::default(),
                 items: vec![codex_app_server_protocol::ThreadItem::untimed(codex_app_server_protocol::ThreadItemPayload::UserMessage {
@@ -979,6 +989,13 @@ async fn native_resume_replay_header_releases_startup_input_gate_only_for_curren
     let mut waiting_for_initial_session_header = true;
     let mut header_results = Vec::new();
     while let Ok(event) = app_event_rx.try_recv() {
+        let origin = match &event {
+            AppEvent::ThreadViewEvent { view_id, .. } => Some(view_id.clone()),
+            _ => None,
+        };
+        let Some(event) = app.route_thread_view_event(&tui, &app_server, event) else {
+            continue;
+        };
         let header_epoch = match &event {
             AppEvent::ApplyHistoryReplay { epoch, event, .. }
                 if matches!(event.as_ref(), AppEvent::InsertHistoryCell(cell)
@@ -988,8 +1005,6 @@ async fn native_resume_replay_header_releases_startup_input_gate_only_for_curren
             }
             _ => None,
         };
-        // Exercise the production run-loop consumer, not a test-only envelope unwrap. Both header
-        // cells have the same thread id; the earlier generation must not release the input gate.
         app.handle_startup_app_event(
             &mut tui,
             &mut app_server,
@@ -998,6 +1013,7 @@ async fn native_resume_replay_header_releases_startup_input_gate_only_for_curren
         )
         .await?;
         if let Some(header_epoch) = header_epoch {
+            assert_eq!(origin.as_ref(), Some(app.chat_widget.view_id()));
             assert!(
                 !app_event_rx.is_empty(),
                 "history remains queued when its header is consumed"
@@ -1008,7 +1024,6 @@ async fn native_resume_replay_header_releases_startup_input_gate_only_for_curren
     assert_eq!(header_results, vec![(false, true), (true, false)]);
     assert!(!waiting_for_initial_session_header);
     assert!(app.initial_history_replay_buffer.is_none());
-    // The unwrapped start-fresh header retains the same input-gate contract.
     app.enqueue_primary_thread_session(
         test_thread_session(thread_id, app.config.cwd.to_path_buf()),
         Vec::new(),
@@ -1016,6 +1031,9 @@ async fn native_resume_replay_header_releases_startup_input_gate_only_for_curren
     .await?;
     waiting_for_initial_session_header = true;
     while let Ok(event) = app_event_rx.try_recv() {
+        let Some(event) = app.route_thread_view_event(&tui, &app_server, event) else {
+            continue;
+        };
         app.handle_startup_app_event(
             &mut tui,
             &mut app_server,
@@ -1031,18 +1049,21 @@ async fn native_resume_replay_header_releases_startup_input_gate_only_for_curren
 
 #[tokio::test]
 async fn native_replay_epoch_keeps_live_history_and_discards_queued_initial_resume() -> Result<()> {
-    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
+    let (mut app, mut tui, mut app_event_rx) =
+        super::view_routing_tests::make_routed_test_app().await?;
     let first = ThreadId::new();
     let second = ThreadId::new();
-    let mut tui = crate::tui::test_support::make_test_tui()?;
     let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     while app_event_rx.try_recv().is_ok() {}
     let live_sender = app.app_event_tx.clone();
+    let widget_id = app.chat_widget.view_id().clone();
+    assert_ne!(&widget_id, live_sender.view_id());
     for (thread_id, message) in [(first, "old resume"), (second, "current native resume")] {
         app.enqueue_primary_thread_session(
             test_thread_session(thread_id, app.config.cwd.to_path_buf()),
             vec![Turn {
                 id: "native-replay".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: Default::default(),
                 items: vec![codex_app_server_protocol::ThreadItem::untimed(codex_app_server_protocol::ThreadItemPayload::UserMessage {
@@ -1092,5 +1113,6 @@ async fn native_replay_epoch_keeps_live_history_and_discards_queued_initial_resu
         ]
     );
     assert!(app.initial_history_replay_buffer.is_none());
+    assert_eq!(app.chat_widget.view_id(), &widget_id);
     Ok(())
 }

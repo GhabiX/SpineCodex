@@ -361,8 +361,13 @@ impl App {
         if affects_stream && let ServerNotification::ThreadStarted(started) = notification {
             self.observe_parked_subagent(key, &started.thread);
         } else if affects_stream
-            && let Some(activity) =
-                sub_agent_activity_item(notification).and_then(sub_agent_activity_display)
+            && let Some(activity) = sub_agent_activity_item(notification).and_then(|item| {
+                let config = self
+                    .thread_views
+                    .get(key)
+                    .map_or(&self.config, |view| view.chat_widget.config_ref());
+                sub_agent_activity_display(item, config.features.enabled(Feature::SpineSpawn))
+            })
         {
             let id = activity.thread_id;
             self.update_parked_child(key, id, /*confirmed*/ false, |navigation, _| {
