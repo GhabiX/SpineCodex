@@ -2634,6 +2634,7 @@ dependencies = [
  "codex-plugin",
  "codex-protocol",
  "codex-runtime-agent-instance",
+ "codex-utils-cli",
  "pretty_assertions",
  "serde",
  "serde_json",
