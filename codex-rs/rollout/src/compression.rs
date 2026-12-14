@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::io;
+use std::io::BufRead;
 use std::io::Read;
 use std::io::Write;
 use std::path::Path;
@@ -18,6 +19,7 @@ mod read_diagnostics;
 mod read_metrics;
 
 pub(crate) use blocking_reader::read_rollout_lines;
+pub use blocking_reader::split_utf8_json_prefix_len;
 use error_metrics::FailureMetric;
 pub(crate) use path_metadata::existing_rollout_with_metadata_sync;
 use read_metrics::ReadFailureSource;
@@ -267,7 +269,7 @@ pub struct RolloutLineReader {
 
 enum RolloutLineReaderInner {
     Plain(tokio::io::Lines<tokio::io::BufReader<tokio::fs::File>>),
-    Blocking(Option<BlockingLineReader>),
+    Blocking(Option<BlockingRolloutReader>),
 }
 
 impl RolloutLineReader {
@@ -284,13 +286,15 @@ impl RolloutLineReader {
                         failure_source = ReadFailureSource::ReaderBusy;
                         return Err(io::Error::other("compressed rollout reader is busy"));
                     };
-                    let (line, reader) =
-                        tokio::task::spawn_blocking(move || (reader.next().transpose(), reader))
-                            .await
-                            .map_err(|err| {
-                                failure_source = ReadFailureSource::TaskJoin;
-                                io::Error::other(err)
-                            })?;
+                    let (line, reader) = tokio::task::spawn_blocking(move || {
+                        let line = (&mut reader).lines().next().transpose();
+                        (line, reader)
+                    })
+                    .await
+                    .map_err(|err| {
+                        failure_source = ReadFailureSource::TaskJoin;
+                        io::Error::other(err)
+                    })?;
                     *slot = Some(reader);
                     line
                 }
@@ -321,7 +325,7 @@ impl RolloutLineReader {
             }
             return Ok(None);
         };
-        blocking_reader::scan_lines(reader, self.metrics, move |lines| {
+        blocking_reader::scan_lines(reader.lines(), self.metrics, move |lines| {
             for line in lines {
                 if let Some(found) = find(&line?) {
                     return Ok(Some(found));
@@ -333,7 +337,7 @@ impl RolloutLineReader {
     }
 }
 
-type BlockingLineReader = std::io::Lines<std::io::BufReader<Box<dyn Read + Send>>>;
+type BlockingRolloutReader = io::BufReader<Box<dyn Read + Send>>;
 
 mod worker {
     use std::ffi::OsStr;
@@ -1369,7 +1373,6 @@ mod file_name {
 mod reader {
     use std::fs::File;
     use std::io;
-    use std::io::BufRead;
     use std::io::Read;
     use std::path::Path;
 
@@ -1391,9 +1394,7 @@ mod reader {
             let reader = tokio::task::spawn_blocking(move || {
                 let input = File::open(path.as_path())?;
                 let decoder = super::read_diagnostics::DiagnosticDecoder::new(input)?;
-                Ok::<_, io::Error>(
-                    io::BufReader::new(Box::new(decoder) as Box<dyn Read + Send>).lines(),
-                )
+                Ok::<_, io::Error>(io::BufReader::new(Box::new(decoder) as Box<dyn Read + Send>))
             })
             .await
             .map_err(io::Error::other)

@@ -29,6 +29,8 @@ pub struct WriterLockCoordinator {
 /// Keeps a thread owned until all file work has finished.
 pub struct WriterLockGuard {
     coordinator: Arc<WriterLockCoordinator>,
+    #[cfg(unix)]
+    thread_id: ThreadId,
     path: PathBuf,
     file: Option<File>,
 }
@@ -93,6 +95,8 @@ impl WriterLockCoordinator {
 
         Ok(WriterLockGuard {
             coordinator: Arc::clone(self),
+            #[cfg(unix)]
+            thread_id,
             path,
             file: Some(file),
         })
@@ -202,6 +206,18 @@ impl WriterLockCoordinator {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(unix)]
+impl WriterLockGuard {
+    /// The thread held by this writer.
+    pub fn thread_id(&self) -> ThreadId {
+        self.thread_id
+    }
+
+    pub(crate) fn owner(&self) -> Option<(&Path, ThreadId)> {
+        Some((self.coordinator.directory.parent()?, self.thread_id))
     }
 }
 

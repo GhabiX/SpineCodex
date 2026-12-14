@@ -300,6 +300,17 @@ async fn delete_thread_after_reference_check(
                 message: format!("failed to stop thread writer before deletion: {err}"),
             })?;
     }
+    #[cfg(unix)]
+    writer_guards
+        .iter()
+        .find(|guard| guard.thread_id() == thread_id)
+        .ok_or_else(|| ThreadStoreError::Internal {
+            message: format!("missing writer lock for thread {thread_id}"),
+        })?
+        .delete_rollout_tail_backups()
+        .map_err(|err| ThreadStoreError::Internal {
+            message: format!("failed to delete recovered fragments for thread {thread_id}: {err}"),
+        })?;
     let found_rollout_path = !thread_rollouts.paths.is_empty();
     for rollout_path in thread_rollouts.paths {
         delete_rollout_file(store, rollout_path.as_path())?;
@@ -379,6 +390,83 @@ mod tests {
     use crate::local::test_support::write_session_file;
     use crate::local::test_support::write_session_file_with;
     use crate::local::test_support::write_session_file_with_history_mode;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hard_delete_after_recovery_removes_only_the_owned_fragment() {
+        use std::fs;
+        use std::io::Write;
+
+        fn contains_fragment(dir: &Path, fragment: &[u8]) -> bool {
+            fs::read_dir(dir)
+                .expect("read fixture directory")
+                .any(|entry| {
+                    let entry = entry.expect("fixture entry");
+                    let kind = entry.file_type().expect("fixture type");
+                    if kind.is_dir() {
+                        contains_fragment(&entry.path(), fragment)
+                    } else {
+                        kind.is_file() && fs::read(entry.path()).expect("read fixture") == fragment
+                    }
+                })
+        }
+
+        let home = TempDir::new().expect("temp dir");
+        let store = LocalThreadStore::new(test_config(home.path()), None);
+        let archived = ThreadId::from_u128(307);
+        let live = ThreadId::from_u128(308);
+        let first = br#"{"type":"compacted","payload":{"message":"first-private"#;
+        let second = br#"{"type":"compacted","payload":{"message":"other-private"#;
+        for (id, fragment) in [(307, first), (308, second)] {
+            let thread_id = ThreadId::from_u128(id);
+            let uuid = Uuid::from_u128(id);
+            let path =
+                write_session_file(home.path(), "2025-01-03T12-00-00", uuid).expect("session file");
+            let mut file = fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .expect("open session");
+            file.write_all(fragment).expect("create incomplete record");
+            drop(file);
+            store
+                .resume_thread(ResumeThreadParams {
+                    history_revision: None,
+                    thread_id,
+                    rollout_path: Some(path),
+                    history: None,
+                    include_archived: false,
+                    metadata: ThreadPersistenceMetadata {
+                        cwd: Some(home.path().to_path_buf()),
+                        model_provider: "test-provider".to_string(),
+                        memory_mode: ThreadMemoryMode::Enabled,
+                    },
+                })
+                .await
+                .expect("resume torn rollout");
+            assert!(contains_fragment(home.path(), fragment));
+        }
+        store.shutdown_thread(archived).await.expect("stop writer");
+        store
+            .archive_thread(crate::ArchiveThreadParams {
+                thread_id: archived,
+            })
+            .await
+            .expect("archive recovered thread");
+        assert!(contains_fragment(home.path(), first));
+        store
+            .delete_thread(DeleteThreadParams {
+                thread_id: archived,
+            })
+            .await
+            .expect("delete archived thread");
+        assert!(!contains_fragment(home.path(), first));
+        assert!(contains_fragment(home.path(), second));
+        store
+            .delete_thread(DeleteThreadParams { thread_id: live })
+            .await
+            .expect("delete live thread");
+        assert!(!contains_fragment(home.path(), second));
+    }
 
     #[tokio::test]
     async fn delete_thread_removes_active_and_archived_rollouts() {
