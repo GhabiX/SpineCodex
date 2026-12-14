@@ -1,12 +1,16 @@
 //! Responses can measure a different duration than the local preflight.
 
+use super::super::audio_duration_store::TestAudioDurationStore;
+use super::super::audio_truncation::pcm_wav_data_url_at_rate;
 use super::*;
 use anyhow::Context as _;
 use codex_model_provider::RemoteCompactionSupport;
 use codex_protocol::models::AudioReference;
 use codex_protocol::openai_models::InputModality;
+use codex_protocol::protocol::ThreadHistoryMode;
 use core_test_support::responses;
 use core_test_support::responses::mount_response_sequence;
+use core_test_support::test_codex::spine_test_codex;
 use pretty_assertions::assert_eq;
 use test_case::test_case;
 use wiremock::ResponseTemplate;
@@ -14,7 +18,16 @@ use wiremock::ResponseTemplate;
 const COMBINED: &str = "The combined audio input is too large.";
 
 fn audio_thread() -> TestCodexBuilder {
-    test_codex()
+    audio_session(/*spine*/ false)
+}
+
+fn audio_session(spine: bool) -> TestCodexBuilder {
+    let builder = if spine {
+        spine_test_codex()
+    } else {
+        test_codex()
+    };
+    builder
         .with_model_info_override("gpt-5.5", |model| {
             model.input_modalities.push(InputModality::Audio)
         })
@@ -25,12 +38,18 @@ fn audio_thread() -> TestCodexBuilder {
 }
 
 async fn submit(test: &TestCodex, ids: &[&str]) -> Result<Option<String>> {
+    let clips = ids.iter().map(|id| AudioReference::File {
+        file_id: (*id).into(),
+    });
+    submit_clips(test, clips).await
+}
+
+async fn submit_clips(
+    test: &TestCodex,
+    clips: impl IntoIterator<Item = AudioReference>,
+) -> Result<Option<String>> {
     let mut input = vec![text("Preserve this transcript.")];
-    input.extend(ids.iter().map(|id| UserInput::Audio {
-        audio: AudioReference::File {
-            file_id: (*id).into(),
-        },
-    }));
+    input.extend(clips.into_iter().map(|audio| UserInput::Audio { audio }));
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(input))
         .await?;
@@ -62,6 +81,127 @@ fn streamed_rejection(content: &str) -> ResponseTemplate {
             "error": {"code": "audio_too_large", "message": COMBINED}
         }}),
     ]))
+}
+
+#[test_case(false; "native")]
+#[test_case(true; "Spine")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn measured_audio_reaches_the_second_request(spine: bool) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let mock = mount_response_sequence(&server, vec![accepted("first"), accepted("second")]).await;
+    let test = audio_session(spine)
+        .with_image_store(Arc::new(TestAudioDurationStore {
+            measure_short_clips: true,
+            ..Default::default()
+        }))
+        .build_with_auto_env(&server)
+        .await?;
+    assert_eq!(submit(&test, &["file_audio_1"]).await?, None);
+    assert_eq!(submit(&test, &["file_audio_7"]).await?, None);
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].message_input_audio_file_ids("user"),
+        ["file_audio_1", "file_audio_7"]
+    );
+    Ok(())
+}
+
+#[test_case(false, false; "native upload")]
+#[test_case(true, false; "Spine upload")]
+#[test_case(false, true; "native inline")]
+#[test_case(true, true; "Spine inline")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejected_audio_stays_out_of_follow_up_and_resume(spine: bool, inline: bool) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let mock = mount_response_sequence(
+        &server,
+        vec![
+            ResponseTemplate::new(400).set_body_json(json!({
+                "error": {"code": "invalid_audio_data", "message": "Invalid recording."}
+            })),
+            accepted("next"),
+            accepted("resumed"),
+        ],
+    )
+    .await;
+    let test = audio_session(spine).build_with_auto_env(&server).await?;
+    let clip = if inline {
+        AudioReference::Inline {
+            audio_url: pcm_wav_data_url_at_rate(/*sample_rate*/ 100, 3_000),
+        }
+    } else {
+        AudioReference::File {
+            file_id: "bad".into(),
+        }
+    };
+    assert!(submit_clips(&test, [clip]).await?.is_some());
+    test.submit_text_turn("Continue.").await?;
+    let resumed = audio_session(spine)
+        .restart_with_auto_env(&server, &test)
+        .await?;
+    resumed.submit_text_turn("After restart.").await?;
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[0].message_input_audio_file_ids("user").len(),
+        usize::from(!inline)
+    );
+    assert_eq!(
+        requests[0].message_input_audio_urls("user").len(),
+        usize::from(inline)
+    );
+    for request in &requests[1..] {
+        assert!(request.body_contains_text("Preserve this transcript."));
+        assert!(request.message_input_audio_file_ids("user").is_empty());
+        assert!(request.message_input_audio_urls("user").is_empty());
+    }
+    Ok(())
+}
+
+#[test_case(false, ThreadHistoryMode::Legacy; "native")]
+#[test_case(true, ThreadHistoryMode::Legacy; "Spine")]
+#[test_case(false, ThreadHistoryMode::Paginated; "native paginated")]
+#[test_case(true, ThreadHistoryMode::Paginated; "Spine paginated")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn combined_audio_limit_retries_with_only_the_current_clip(
+    spine: bool,
+    mode: ThreadHistoryMode,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let mock = mount_response_sequence(
+        &server,
+        vec![
+            accepted("first"),
+            rejection(COMBINED),
+            accepted("retry"),
+            accepted("resumed"),
+        ],
+    )
+    .await;
+    let builder = || audio_session(spine).with_history_mode(mode);
+    let test = builder().build_with_auto_env(&server).await?;
+    let first = pcm_wav_data_url_at_rate(/*sample_rate*/ 100, 3_000);
+    let current = pcm_wav_data_url_at_rate(/*sample_rate*/ 100, 3_002);
+    for clip in [&first, &current] {
+        let audio = AudioReference::Inline {
+            audio_url: clip.clone(),
+        };
+        assert_eq!(submit_clips(&test, [audio]).await?, None);
+    }
+    let resumed = builder().restart_with_auto_env(&server, &test).await?;
+    resumed.submit_text_turn("After restart.").await?;
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[0].message_input_audio_urls("user") == [first.clone()]);
+    assert!(requests[1].message_input_audio_urls("user") == [first, current.clone()]);
+    for request in &requests[2..] {
+        assert!(request.message_input_audio_urls("user") == [current.clone()]);
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -127,11 +267,14 @@ async fn underestimated_audio_evicts_one_occurrence_per_checkpoint() -> Result<(
     Ok(())
 }
 
-#[test_case(true; "only the accepted retry survives")]
-#[test_case(false; "evicted clips and the invalid replacement all stay out")]
+#[test_case(true, false; "only the accepted retry survives")]
+#[test_case(false, false; "evicted clips and the invalid replacement all stay out")]
+#[test_case(true, true; "Spine keeps only the accepted retry")]
+#[test_case(false, true; "Spine evicts the old clips and the invalid replacement")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provider_rejection_after_preflight_reconciles_both_edits(
     accepted_retry: bool,
+    spine: bool,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
@@ -151,7 +294,7 @@ async fn provider_rejection_after_preflight_reconciles_both_edits(
     .await;
     // Two eight-minute clips fit the local estimate, three do not.
     let builder = || {
-        audio_thread().with_image_store(Arc::new(RecordingFileAttachmentStore {
+        audio_session(spine).with_image_store(Arc::new(RecordingFileAttachmentStore {
             audio_duration_ms: Some(480_000),
             ..Default::default()
         }))
@@ -176,13 +319,15 @@ async fn provider_rejection_after_preflight_reconciles_both_edits(
     Ok(())
 }
 
-#[test_case("The audio input is too long.", &["good"]; "per recording duration")]
-#[test_case("The audio input is too large.", &["good"]; "per recording size")]
-#[test_case("Audio size limit exceeded.", &["good", "new"]; "unknown limit")]
+#[test_case("The audio input is too long.", &["good"], false; "per recording duration")]
+#[test_case("The audio input is too long.", &["good"], true; "Spine per recording duration")]
+#[test_case("The audio input is too large.", &["good"], false; "per recording size")]
+#[test_case("Audio size limit exceeded.", &["good", "new"], false; "unknown limit")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn other_audio_errors_never_retry_or_drop_valid_history(
     message: &str,
     surviving: &[&str],
+    spine: bool,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
@@ -191,7 +336,7 @@ async fn other_audio_errors_never_retry_or_drop_valid_history(
         vec![accepted("first"), rejection(message), accepted("follow-up")],
     )
     .await;
-    let test = audio_thread().build_with_auto_env(&server).await?;
+    let test = audio_session(spine).build_with_auto_env(&server).await?;
     assert_eq!(submit(&test, &["good"]).await?, None);
     assert!(submit(&test, &["new"]).await?.is_some());
     assert_eq!(mock.requests().len(), 2);

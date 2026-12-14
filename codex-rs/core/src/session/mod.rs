@@ -5367,7 +5367,8 @@ impl Session {
                 turn_context,
                 started_item,
             } => {
-                if !state.history.same_audio_input(snapshot) {
+                // Audio edits address the model-visible buffer captured for sampling.
+                if !state.clone_model_context().same_audio_input(snapshot) {
                     return Ok(false);
                 }
                 let (window_number, window_ids) = state.next_auto_compact_window();

@@ -2,6 +2,57 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
+async fn spine_audio_checkpoint_rechecks_projection_and_late_audio_updates() -> anyhow::Result<()> {
+    let session = make_session_with_config(|config| {
+        config
+            .features
+            .enable(Feature::SpineJit)
+            .expect("enable Spine");
+    })
+    .await?;
+    let turn = session.new_default_turn().await;
+    let step = session
+        .capture_step_context(Arc::clone(&turn), &CancellationToken::new())
+        .await?;
+    let install = async |snapshot: &ContextManager| {
+        crate::compact_audio::install_checkpoint(
+            &session,
+            &step,
+            snapshot,
+            snapshot.annotated_items().to_vec(),
+        )
+        .await
+    };
+    let before_transition = session.clone_model_context().await;
+    let mut returned = user_message("returned result");
+    session.assign_missing_response_item_id(&mut returned);
+    session
+        .install_spine_model_context(vec![returned.clone().into()])
+        .await;
+    assert!(!install(&before_transition).await?);
+
+    let before_duration = session.clone_model_context().await;
+    session.state.lock().await.history.file_audio_durations = Arc::default();
+    assert!(!install(&before_duration).await?);
+
+    let before_rejection = session.clone_model_context().await;
+    session
+        .state
+        .lock()
+        .await
+        .history
+        .extend_rejected_audio_file_ids(["bad".into()]);
+    assert!(!install(&before_rejection).await?);
+
+    let current = session.clone_model_context().await;
+    assert!(install(&current).await?);
+    let history = session.clone_history().await;
+    assert!(history.rejected_audio_file_ids().contains("bad"));
+    assert_eq!(history.raw_items().collect::<Vec<_>>(), [&returned]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn failed_checkpoint_keeps_the_previous_history_and_window() {
     let session = make_session_with_config(|config| {
         let _ = config.features.enable(Feature::SpineJit);
