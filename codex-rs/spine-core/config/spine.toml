@@ -44,13 +44,14 @@ Notes:
 3. A SpineBranch's goal is user-visible, so **KEEP IT CONCISE AND CLEAR**.
 </spine_instruction>
 '''
-node = '''You have just entered this Spine branch. The immediately following
-`spine.open` or `spine.next` call created it and is the **FIRST ACTION** owned by
-this branch. **KEEP** subsequent investigation, edits, validation, and decisions
-inside this branch while they serve its local work.
+node = '''The following `spine.open` or `spine.next` call marks the start of this
+branch and is its **FIRST ACTION**. **KEEP** subsequent investigation, edits,
+validation, and decisions inside this branch while they serve its local work.
 
-As the local work progresses, give consideration to completing or precisely
-bounding it and finalizing the branch.
+Use each child's returned memory to determine what remains to be done.
+Recheck completed work if evidence is missing, stale, or contradictory, or if
+a fresh check is required. When the entire user request is satisfied, answer
+the user without opening another verification branch.
 
 **BEFORE LEAVING, COMPLETE THE LOCAL WORK OR BOUND EVERY REMAINING UNCERTAINTY**.
 Use `spine.next` **ONLY** when this branch is finished and the next work is a true
