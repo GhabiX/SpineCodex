@@ -320,6 +320,56 @@ async fn direct_spine_control_post_hook_failure_releases_next_ordinal() -> Resul
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parent_resumes_with_child_results_instead_of_a_fresh_entry_cue() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    let step = |id: &str, name: &str, args: Value| {
+        responses::sse(vec![
+            responses::ev_response_created(id),
+            responses::ev_function_call_with_namespace(id, "spine", name, &args.to_string()),
+            responses::ev_completed(id),
+        ])
+    };
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            step("parent", "open", json!({"goal": "Fix billing"})),
+            step("child", "open", json!({"goal": "Verify billing"})),
+            step("return", "close", json!({"memory": "Both checks passed"})),
+            responses::sse(vec![
+                responses::ev_assistant_message("answer", "Done."),
+                responses::ev_completed("done"),
+            ]),
+        ],
+    )
+    .await;
+    let test = spine_test_codex()
+        .with_model_info_override("gpt-5.4", |model| model.use_responses_lite = true)
+        .build(&server)
+        .await?;
+    test.submit_turn("Fix billing and run both checks.").await?;
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 4);
+    let resumed = &requests[3];
+    let nodes = resumed
+        .message_input_texts("developer")
+        .into_iter()
+        .filter(|text| text.starts_with("<spine_node "))
+        .collect::<Vec<_>>();
+    assert_eq!(nodes.len(), 1);
+    let parent = &nodes[0];
+    assert!(parent.contains("Fix billing"));
+    assert!(resumed.message_input_texts("user").iter().any(|text| {
+        text == "<spine_memory node_id=\"1.1.1\">\nBoth checks passed\n</spine_memory>"
+    }));
+    assert!(!parent.contains("just entered"));
+    assert!(parent.contains("returned memory"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sampling_source_is_projected_once_in_order() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
