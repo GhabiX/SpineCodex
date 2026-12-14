@@ -1560,8 +1560,11 @@ impl LocalAgentControl {
             .map_err(|err| CodexErr::InvalidRequest(format!("invalid stored agent path: {err}")))?;
         let resumed_agent_nickname = stored_thread.agent_nickname.clone();
         let resumed_agent_role = stored_thread.agent_role.clone();
-        let initial_history =
-            InitialHistory::Resumed(state.load_resumed_history(&stored_thread, &config).await?);
+        let initial_history = InitialHistory::Resumed(
+            state
+                .resumed_history_from_context(&stored_thread, &config, history)
+                .await?,
+        );
         let parent_thread_id = stored_thread.parent_thread_id;
         let multi_agent_version = state
             .effective_multi_agent_version_for_spawn(
