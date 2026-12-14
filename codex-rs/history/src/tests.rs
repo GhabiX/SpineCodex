@@ -769,6 +769,7 @@ fn compacted_resume_metadata_presence_round_trips_empty_values() -> Result<()> {
     let resume_metadata = CompactionResumeMetadata {
         next_item_ordinal: None,
         rejected_audio_file_ids: Default::default(),
+        spine_audio_edits: None,
         spawn_environment_grant: None,
         dynamic_tools: None,
         observation_clock_floor_ms: None,
@@ -794,7 +795,39 @@ fn compacted_resume_metadata_presence_round_trips_empty_values() -> Result<()> {
 
     let serialized = serde_json::to_value(&item)?;
     assert_eq!(serialized["resume_metadata"], json!(resume_metadata));
+    assert!(
+        serialized["resume_metadata"]
+            .get("spine_audio_edits")
+            .is_none()
+    );
     assert_eq!(serde_json::from_value::<CompactedItem>(serialized)?, item);
+    for edits in [
+        vec![],
+        vec![
+            SpineAudioEdit {
+                source_index: 4,
+                replacement_index: None,
+            },
+            SpineAudioEdit {
+                source_index: 7,
+                replacement_index: Some(1),
+            },
+        ],
+    ] {
+        let metadata = CompactionResumeMetadata {
+            spine_audio_edits: Some(edits),
+            ..resume_metadata.clone()
+        };
+        let line = RolloutItem::Compacted(Box::new(CompactedItem {
+            resume_metadata: Some(metadata.clone()),
+            ..item.clone()
+        }));
+        let restored: RolloutItem = serde_json::from_str(&serde_json::to_string(&line)?)?;
+        let RolloutItem::Compacted(compact) = restored else {
+            panic!("expected checkpoint")
+        };
+        assert_eq!(compact.resume_metadata, Some(metadata));
+    }
     Ok(())
 }
 
@@ -885,6 +918,7 @@ fn compacted_metadata_remains_compatible_with_legacy_response_item_readers() -> 
         resume_metadata: Some(CompactionResumeMetadata {
             next_item_ordinal: None,
             rejected_audio_file_ids: Default::default(),
+            spine_audio_edits: None,
             spawn_environment_grant: None,
             dynamic_tools: None,
             observation_clock_floor_ms: None,

@@ -151,6 +151,7 @@ async fn fork_checkpoint_preserves_transformed_resume_and_retained_metadata() ->
         observation_clock_floor_ms: None,
         spawn_environment_grant: None,
         rejected_audio_file_ids: Default::default(),
+        spine_audio_edits: None,
         dynamic_tools: None,
         multi_agent_version: session.multi_agent_version(),
         last_started_turn_id: Some("answered-turn".to_string()),

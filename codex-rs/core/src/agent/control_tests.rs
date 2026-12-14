@@ -3068,6 +3068,7 @@ async fn spawn_agent_fork_sanitizes_inherited_compaction_metadata() {
     let parent_resume_metadata = codex_history::CompactionResumeMetadata {
         next_item_ordinal: None,
         rejected_audio_file_ids: Default::default(),
+        spine_audio_edits: None,
         spawn_environment_grant: None,
         dynamic_tools: None,
         observation_clock_floor_ms: None,
@@ -4244,6 +4245,7 @@ async fn spawn_agent_full_fork_legacy_compaction_rebuilds_child_instructions_onc
                 resume_metadata: Some(codex_history::CompactionResumeMetadata {
                     next_item_ordinal: None,
                     rejected_audio_file_ids: Default::default(),
+                    spine_audio_edits: None,
                     spawn_environment_grant: None,
                     dynamic_tools: None,
                     observation_clock_floor_ms: None,
@@ -4385,6 +4387,7 @@ async fn spawn_agent_full_fork_legacy_compaction_rebuilds_child_instructions_onc
             Some(codex_history::CompactionResumeMetadata {
                 next_item_ordinal: None,
                 rejected_audio_file_ids: Default::default(),
+                spine_audio_edits: None,
                 spawn_environment_grant: None,
                 dynamic_tools: None,
                 observation_clock_floor_ms: None,
