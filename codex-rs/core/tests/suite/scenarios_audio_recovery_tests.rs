@@ -169,6 +169,89 @@ async fn rejected_audio_stays_out_of_follow_up_and_resume(spine: bool, inline: b
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paginated_spine_fork_excludes_rejected_recordings_after_eviction() -> Result<()> {
+    use codex_core::ThreadEvictionOutcome;
+    use core_test_support::ThreadIdle;
+
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
+    let test = audio_session(/*spine*/ true)
+        .with_history_mode(ThreadHistoryMode::Paginated)
+        .with_spine_spawn()
+        .with_extensions(Arc::new(extensions.build()))
+        .with_model_info_override("gpt-5.5", |model| {
+            model.multi_agent_version = Some(MultiAgentVersion::V2)
+        })
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::MultiAgentV2)
+                .expect("enable multi agent");
+            config.multi_agent_v2.max_concurrent_threads_per_session = 2;
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let mut created = test.thread_manager.subscribe_thread_created();
+    let spawn = ev_function_call_with_namespace(
+        "spawn",
+        "collaboration",
+        "spawn_agent",
+        r#"{"message":"Review the recording.","task_name":"reviewer","fork_turns":"all"}"#,
+    );
+    let mock = mount_response_sequence(
+        &server,
+        vec![
+            ResponseTemplate::new(400).set_body_json(json!({
+                "error": {"code": "invalid_audio_data", "message": "Invalid recording."}
+            })),
+            accepted("good"),
+            responses::sse_response(sse(vec![
+                ev_response_created("spawn"),
+                spawn,
+                ev_completed("spawn"),
+            ])),
+            accepted("first"),
+            accepted("second"),
+            accepted("resumed"),
+        ],
+    )
+    .await;
+    assert!(submit(&test, &["bad"]).await?.is_some());
+    assert_eq!(submit(&test, &["good"]).await?, None);
+    test.submit_text_turn("Ask a reviewer to check the recording.")
+        .await?;
+    let id = tokio::time::timeout(std::time::Duration::from_secs(10), created.recv()).await??;
+    let child = test.thread_manager.get_thread(id).await?;
+    wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    ThreadIdle::wait(&child).await;
+
+    assert_eq!(
+        test.thread_manager.try_evict_v2_thread(child).await?,
+        ThreadEvictionOutcome::Evicted
+    );
+    test.thread_manager
+        .ensure_multi_agent_v2_child_loaded(id)
+        .await?;
+    let child = test.thread_manager.get_thread(id).await?;
+    child
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![text("Continue.")]))
+        .await?;
+    wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+
+    let child_id = id.to_string();
+    let requests = mock.requests();
+    let recordings = requests
+        .iter()
+        .filter(|request| request.header("thread-id").as_deref() == Some(child_id.as_str()))
+        .map(|request| request.message_input_audio_file_ids("user"))
+        .collect::<Vec<_>>();
+    assert_eq!(recordings, [vec!["good"], vec!["good"]]);
+    Ok(())
+}
+
 #[test_case(false, ThreadHistoryMode::Legacy; "native")]
 #[test_case(true, ThreadHistoryMode::Legacy; "Spine")]
 #[test_case(false, ThreadHistoryMode::Paginated; "native paginated")]
