@@ -543,6 +543,7 @@ pub(crate) enum CompactedHistoryInstallation<'a> {
     /// Install a local audio-only checkpoint if this exact history is still current.
     AudioBudget {
         snapshot: &'a ContextManager,
+        changes: BTreeMap<usize, Option<usize>>,
         turn_context: &'a TurnContext,
         started_item: &'a TurnItem,
     },
@@ -5362,9 +5363,11 @@ impl Session {
         let mut state = self.state.lock().await;
         let complete_replacement =
             matches!(&installation, CompactedHistoryInstallation::Complete(..));
+        let mut audio = None;
         let replacement = match installation {
             CompactedHistoryInstallation::AudioBudget {
                 snapshot,
+                changes,
                 turn_context,
                 started_item,
             } => {
@@ -5372,6 +5375,7 @@ impl Session {
                 if !state.clone_model_context().same_audio_input(snapshot) {
                     return Ok(false);
                 }
+                audio = Some((snapshot, changes));
                 let (window_number, window_ids) = state.next_auto_compact_window();
                 CompactedHistoryReplacement {
                     items,
@@ -5457,9 +5461,25 @@ impl Session {
         candidate.checkpoint_sampling(&mut items);
         candidate.extend_rejected_audio_file_ids(rejected_audio_file_ids.clone());
         let world_state_item = WorldStateItem::full(world_state_baseline.clone().into_object());
-        let prepared = state
-            .prepare_spine_compact(&items)
-            .map_err(anyhow::Error::msg)?;
+        let spine_audio = if let Some((snapshot, changes)) = &audio
+            && let Some(coordinator) = self.lock_spine_coordinator().as_ref()
+        {
+            anyhow::ensure!(
+                !*self.spine.sampling_active.borrow()
+                    && !coordinator.has_pending_durable_sampling(),
+                "cannot checkpoint audio during Spine sampling"
+            );
+            coordinator.prepare_audio_edits(snapshot.annotated_items(), changes, &items)?
+        } else {
+            None
+        };
+        let prepared = if spine_audio.is_some() {
+            None
+        } else {
+            state
+                .prepare_spine_compact(&items)
+                .map_err(anyhow::Error::msg)?
+        };
         // Build the checkpoint without publishing the replacement history or window.
         candidate.replace_compacted(items.clone(), metadata.reviewer_compaction_hash.as_deref());
         let compacted_item = CompactedItem {
@@ -5477,6 +5497,9 @@ impl Session {
             resume_metadata: Some(CompactionResumeMetadata {
                 observation_clock_floor_ms,
                 rejected_audio_file_ids: candidate.rejected_audio_file_ids(),
+                spine_audio_edits: spine_audio
+                    .as_ref()
+                    .map(|checkpoint| checkpoint.edits.clone()),
                 ..self.compaction_resume_metadata(&state)
             }),
         };
@@ -5498,14 +5521,23 @@ impl Session {
             // The frozen turn context must not override current settings in persisted metadata.
             RolloutItem::EventMsg(applied_event),
         ];
-        let spine_compaction = prepared.is_some();
+        let spine_compaction = prepared.is_some() || spine_audio.is_some();
         if spine_compaction {
             self.persist_spine_rollout_items(&rollout_items)
                 .await
                 .map_err(|error| self.latch_spine_error(error))?;
+            if audio.is_some() {
+                state.history.reserve_projected_sequences(&items);
+            }
         }
         if let Some(prepared) = prepared {
             state.install_spine_compact(prepared, &items);
+        } else if let Some(checkpoint) = spine_audio {
+            self.lock_spine_coordinator()
+                .as_mut()
+                .expect("prepared edits require an enabled Spine coordinator")
+                .install_audio_edits(checkpoint);
+            state.install_spine_model_context(items.clone());
         }
         state.history.checkpoint_sampling(&mut items);
         state.history.extend_rejected_audio_file_ids(rejected_audio_file_ids);

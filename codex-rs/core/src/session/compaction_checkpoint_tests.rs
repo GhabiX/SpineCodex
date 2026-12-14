@@ -20,6 +20,7 @@ async fn spine_audio_checkpoint_rechecks_projection_and_late_audio_updates() -> 
             &step,
             snapshot,
             snapshot.annotated_items().to_vec(),
+            BTreeMap::new(),
         )
         .await
     };
@@ -45,10 +46,28 @@ async fn spine_audio_checkpoint_rechecks_projection_and_late_audio_updates() -> 
     assert!(!install(&before_rejection).await?);
 
     let current = session.clone_model_context().await;
+    let sampling = session
+        .begin_spine_sampling(&[])
+        .await?
+        .expect("Spine sampling");
+    assert!(install(&current).await.is_err());
+    drop(sampling);
     assert!(install(&current).await?);
     let history = session.clone_history().await;
     assert!(history.rejected_audio_file_ids().contains("bad"));
     assert_eq!(history.raw_items().collect::<Vec<_>>(), [&returned]);
+    assert!(!install(&current).await?);
+    session
+        .record_conversation_items(&turn, turn.model_info(), &[user_message("next")])
+        .await;
+    let history = session.clone_history().await;
+    let sequences = history
+        .annotated_items()
+        .iter()
+        .filter_map(|item| item.metadata.as_ref()?.history_sequence)
+        .collect::<Vec<_>>();
+    assert_eq!(sequences.len(), 2);
+    assert!(sequences[1] > sequences[0]);
     Ok(())
 }
 
