@@ -3729,7 +3729,6 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
             app.select_agent_thread(&mut tui, &mut app_server, root_thread_id)
                 .await?;
             app_server.thread_unsubscribe(child_thread_id).await?;
-            // The test explicitly released this subscription. Do not reuse its resident view.
             app.invalidate_thread_view(app.thread_view_key(child_thread_id));
             let closed = tokio::time::timeout(Duration::from_secs(/*secs*/ 5), async {
                 while let Some(event) = app_server.next_event().await {
