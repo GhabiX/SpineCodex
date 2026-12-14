@@ -1,8 +1,23 @@
 use super::message_from_response_item;
+use crate::session::turn::get_last_assistant_message_from_turn;
 use codex_history::ResponseItemEnvelope;
+use codex_protocol::models::MessagePhase;
 use codex_protocol::models::ResponseItem;
 use spine_core::host::RawBoundary;
 use spine_core::host::SpineChar;
+
+/// A completed local compact can still contain only progress or reasoning.
+pub(crate) fn local_compaction_summary(output: &[ResponseItem]) -> Option<String> {
+    get_last_assistant_message_from_turn(output.iter().filter(|item| {
+        matches!(
+            item,
+            ResponseItem::Message {
+                phase: None | Some(MessagePhase::FinalAnswer),
+                ..
+            }
+        )
+    }))
+}
 
 pub(crate) fn response_item_to_char_and_source(
     item: &ResponseItemEnvelope,

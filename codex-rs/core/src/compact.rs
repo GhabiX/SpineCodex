@@ -47,6 +47,7 @@ use codex_async_utils::OrCancelExt;
 use codex_context_fragments::AnnotatedContent;
 use codex_context_fragments::set_annotated_content;
 use codex_context_fragments::truncate_annotated_text;
+use codex_features::Feature;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::ResponseItemId;
@@ -415,13 +416,18 @@ async fn run_compact_task_inner_impl(
 
     let history_snapshot = sess.clone_model_context().await;
     let summary_suffix = if matches!(compaction_metadata.phase(), CompactionPhase::PostTurn) {
-        get_last_assistant_message_from_turn(compaction_response.output.iter())
+        compaction_response
+            .summary
             .filter(|summary| !summary.trim().is_empty())
             .ok_or_else(|| {
                 CodexErr::Stream(
                     "Post-turn compaction completed without an assistant summary".to_string(),
                 )
             })?
+    } else if sess.enabled(Feature::SpineJit) {
+        compaction_response.summary.ok_or_else(|| {
+            CodexErr::Fatal("Local compaction completed without an assistant summary".to_string())
+        })?
     } else {
         get_last_assistant_message_from_turn(history_snapshot.raw_items()).unwrap_or_default()
     };
@@ -892,7 +898,7 @@ fn build_compacted_history_with_limit(
 
 struct CompactionResponse {
     response_id: String,
-    output: Vec<ResponseItem>,
+    summary: Option<String>,
 }
 
 async fn drain_to_completed(
@@ -958,8 +964,15 @@ async fn drain_to_completed(
                 usage_metadata,
                 ..
             }) => {
+                let summary = if sess.enabled(Feature::SpineJit) {
+                    crate::spine::context_handler::local_compaction_summary(&output)
+                } else if matches!(phase, CompactionPhase::PostTurn) {
+                    get_last_assistant_message_from_turn(output.iter())
+                } else {
+                    None
+                };
                 if !matches!(phase, CompactionPhase::PostTurn) {
-                    for item in std::mem::take(&mut output) {
+                    for item in output {
                         sess.record_annotated_conversation_items(
                             turn_context,
                             turn_context.model_info(),
@@ -993,7 +1006,7 @@ async fn drain_to_completed(
                 .await?;
                 return Ok(CompactionResponse {
                     response_id,
-                    output,
+                    summary,
                 });
             }
             Ok(_) => continue,
