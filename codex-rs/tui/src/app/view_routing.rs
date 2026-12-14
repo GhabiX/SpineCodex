@@ -5,6 +5,7 @@
 use super::thread_views::ThreadView;
 use super::view_history::HistoryOutput;
 use super::*;
+use crate::app_event::SpineProjectionEvent;
 use crate::backend_id::ThreadKey;
 use crate::history_cell::SpineTreeViewState;
 
@@ -85,34 +86,16 @@ impl App {
         let Some(view) = self.thread_views.get_mut(key) else {
             return;
         };
-        if let Some(root) = &mut view.parked
-            && let ServerNotification::SpineTreeUpdated(snapshot) = notification
+        if view.parked.is_some()
+            && let Some(AppEvent::ApplySpineProjection { event, .. }) = self
+                .app_event_tx
+                .spine_projection_for_notification(key.thread_id, &notification)
         {
-            root.spine_tree
-                .get_or_insert_with(|| {
-                    SpineTreeViewState::new(view.chat_widget.config_ref().animations)
-                })
-                .apply_tree_update_awaiting_terminal_activity(snapshot);
-            return;
+            view.apply_parked_spine_projection(key.thread_id, event);
         }
         if let ServerNotification::TurnCompleted(event) = &notification {
             view.recap
                 .note_turn_finished(&event.turn.status, Instant::now());
-            if let Some(tree) = view
-                .parked
-                .as_mut()
-                .and_then(|root| root.spine_tree.as_mut())
-            {
-                match event.turn.status {
-                    TurnStatus::Completed => {
-                        tree.clear_completed_spawn_overlays(&event.turn.id);
-                    }
-                    TurnStatus::Interrupted | TurnStatus::Failed => {
-                        tree.clear_incomplete_spawn_overlays(Some(&event.turn.id));
-                    }
-                    TurnStatus::InProgress => {}
-                }
-            }
         }
         if view.chat_widget.apply_parked_notification(notification) {
             self.note_thread_stream_gap(key);
@@ -204,6 +187,33 @@ impl App {
         {
             return None;
         }
+        if let AppEvent::ApplySpineProjection {
+            epoch,
+            event: projection,
+        } = *event
+        {
+            if projection.thread_id() != Some(key.thread_id)
+                || epoch
+                    != self
+                        .app_event_tx
+                        .current_spine_projection_epoch(key.thread_id)
+            {
+                return None;
+            }
+            let view = self.thread_views.get_mut(key)?;
+            if let Some(parked) = self.threads.parked_stores.get(&key) {
+                if view.receives_from(&parked.store) {
+                    view.apply_parked_spine_projection(key.thread_id, projection);
+                }
+                return None;
+            }
+            let channel = self.threads.thread_event_channels.get(&key.thread_id)?;
+            return (key.backend_id == server.backend_id() && view.receives_from(&channel.store))
+                .then_some(AppEvent::ApplySpineProjection {
+                    epoch,
+                    event: projection,
+                });
+        }
         if let AppEvent::InsertHistoryCell(cell) = &mut *event {
             if key.backend_id == server.backend_id() {
                 self.prepare_collab_history(server, cell.as_mut());
@@ -275,6 +285,50 @@ impl AppEvent {
 }
 
 impl ThreadView {
+    fn apply_parked_spine_projection(
+        &mut self,
+        parent: ThreadId,
+        projection: SpineProjectionEvent,
+    ) {
+        let Some(root) = self.parked.as_mut() else {
+            return;
+        };
+        let new_tree = || SpineTreeViewState::new(self.chat_widget.config_ref().animations);
+        match projection {
+            SpineProjectionEvent::TreeUpdated(snapshot) => {
+                root.spine_tree
+                    .get_or_insert_with(new_tree)
+                    .apply_tree_update_awaiting_terminal_activity(snapshot);
+            }
+            SpineProjectionEvent::SpawnProgressUpdated(progress)
+                if self.chat_widget.is_agent_turn_running()
+                    && self.chat_widget.last_turn_id() == Some(&progress.turn_id) =>
+            {
+                root.navigation.admit_spine_spawn(parent, &progress);
+                root.spine_tree
+                    .get_or_insert_with(new_tree)
+                    .apply_spawn_progress(progress);
+            }
+            SpineProjectionEvent::ClearCompletedTurnOverlays { turn_id, .. } => {
+                if let Some(tree) = &mut root.spine_tree {
+                    let children = tree.incomplete_spawn_root_thread_ids(Some(&turn_id));
+                    tree.clear_completed_spawn_overlays(&turn_id);
+                    root.navigation.retire_spawn_subtrees(&children);
+                }
+            }
+            SpineProjectionEvent::ClearIncompleteOverlays { turn_id, .. } => {
+                if let Some(tree) = &mut root.spine_tree {
+                    let children = tree.incomplete_spawn_root_thread_ids(turn_id.as_deref());
+                    tree.clear_incomplete_spawn_overlays(turn_id.as_deref());
+                    root.navigation.retire_spawn_subtrees(&children);
+                }
+            }
+            SpineProjectionEvent::Invalidate { .. } => root.spine_tree = None,
+            SpineProjectionEvent::SpawnProgressUpdated(_)
+            | SpineProjectionEvent::ViewChanged { .. } => {}
+        }
+    }
+
     fn apply_background_event(&mut self, tui: &tui::Tui, event: AppEvent) {
         let mut output = HistoryOutput::for_view(tui, self);
         match event {
