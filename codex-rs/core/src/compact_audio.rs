@@ -130,17 +130,24 @@ fn locate_clips(history: &ContextManager, prompt: &[ResponseItemEnvelope]) -> Op
     Some(clips)
 }
 
-fn apply_edits(items: &mut Vec<ResponseItemEnvelope>, edits: Edits) {
+fn apply_edits(
+    items: &mut Vec<ResponseItemEnvelope>,
+    edits: Edits,
+) -> BTreeMap<usize, Option<usize>> {
+    let mut changes = BTreeMap::new();
     let Some((&first_edit, _)) = edits.first_key_value() else {
-        return;
+        return changes;
     };
     // Responses can discard reasoning with a mismatched prefix. Keep the
     // unaffected prefix and explicitly retire reasoning after the first edit.
     let mut index = 0;
+    let mut removed = 0;
     items.retain_mut(|envelope| {
         let position = index;
         index += 1;
         if position > first_edit && matches!(envelope.item, ResponseItem::Reasoning { .. }) {
+            changes.insert(position, None);
+            removed += 1;
             return false;
         }
         let Some(parts) = edits.get(&position) else {
@@ -170,6 +177,8 @@ fn apply_edits(items: &mut Vec<ResponseItemEnvelope>, edits: Edits) {
                     content.drain(media_range(&content, part));
                 }
                 if content.is_empty() {
+                    changes.insert(position, None);
+                    removed += 1;
                     return false;
                 }
                 set_annotated_content(&mut envelope.item, content);
@@ -195,8 +204,10 @@ fn apply_edits(items: &mut Vec<ResponseItemEnvelope>, edits: Edits) {
         if let Some(metadata) = &mut envelope.metadata {
             metadata.mark_retained_sources_incomplete();
         }
+        changes.insert(position, Some(position - removed));
         true
     });
+    changes
 }
 
 pub(crate) fn request_exceeds_budget(
@@ -271,8 +282,8 @@ impl AudioTrim {
             *ran_pre_compact = true;
         }
         let mut items = history.annotated_items().to_vec();
-        apply_edits(&mut items, self.edits);
-        if !install_checkpoint(sess, step, history, items).await? {
+        let changes = apply_edits(&mut items, self.edits);
+        if !install_checkpoint(sess, step, history, items, changes).await? {
             return Ok(false);
         }
         if let PostCompactHookOutcome::Stopped =
@@ -291,11 +302,13 @@ pub(crate) async fn install_checkpoint(
     step: &StepContext,
     snapshot: &ContextManager,
     items: Vec<ResponseItemEnvelope>,
+    changes: BTreeMap<usize, Option<usize>>,
 ) -> CodexResult<bool> {
     let turn = &step.turn;
     let item = TurnItem::ContextCompaction(ContextCompactionItem::new());
     let installation = CompactedHistoryInstallation::AudioBudget {
         snapshot,
+        changes,
         turn_context: turn,
         started_item: &item,
     };

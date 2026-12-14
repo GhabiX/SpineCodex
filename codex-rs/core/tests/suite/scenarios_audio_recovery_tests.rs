@@ -67,6 +67,14 @@ fn accepted(id: &str) -> ResponseTemplate {
     ]))
 }
 
+fn spine_call(id: &str, name: &str, args: &str) -> ResponseTemplate {
+    responses::sse_response(sse(vec![
+        ev_response_created(id),
+        ev_function_call_with_namespace(id, "spine", name, args),
+        ev_completed(id),
+    ]))
+}
+
 fn rejection(message: &str) -> ResponseTemplate {
     ResponseTemplate::new(400).set_body_json(json!({
         "error": {"type": "invalid_request_error", "code": "audio_too_large", "param": "input", "message": message}
@@ -200,6 +208,125 @@ async fn combined_audio_limit_retries_with_only_the_current_clip(
     assert!(requests[1].message_input_audio_urls("user") == [first, current.clone()]);
     for request in &requests[2..] {
         assert!(request.message_input_audio_urls("user") == [current.clone()]);
+    }
+    Ok(())
+}
+
+#[test_case(ThreadHistoryMode::Legacy, false; "legacy rejected")]
+#[test_case(ThreadHistoryMode::Legacy, true; "legacy previously sampled")]
+#[test_case(ThreadHistoryMode::Paginated, false; "paginated rejected")]
+#[test_case(ThreadHistoryMode::Paginated, true; "paginated previously sampled")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spine_inline_rejection_in_a_nested_scope_preserves_sampled_audio(
+    mode: ThreadHistoryMode,
+    previously_sampled: bool,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let mock = mount_response_sequence(
+        &server,
+        vec![
+            spine_call("outer", "open", r#"{"summary":"Investigate"}"#),
+            spine_call("inner", "open", r#"{"summary":"Listen"}"#),
+            accepted("opened"),
+            ResponseTemplate::new(400).set_body_json(json!({
+                "error": {"code": "invalid_audio_data", "message": "Invalid recording."}
+            })),
+            accepted("next"),
+            spine_call("close", "close", r#"{"memory":"Transcript only."}"#),
+            accepted("done"),
+        ],
+    )
+    .await;
+    let builder = || audio_session(/*spine*/ true).with_history_mode(mode);
+    let test = builder().build_with_auto_env(&server).await?;
+    let audio = AudioReference::Inline {
+        audio_url: pcm_wav_data_url_at_rate(/*sample_rate*/ 100, 3_000),
+    };
+    assert_eq!(
+        submit_clips(&test, previously_sampled.then_some(audio.clone())).await?,
+        None
+    );
+    assert!(
+        submit_clips(&test, (!previously_sampled).then_some(audio))
+            .await?
+            .is_some()
+    );
+    test.submit_text_turn("Continue with text.").await?;
+    let resumed = builder().restart_with_auto_env(&server, &test).await?;
+    resumed.submit_text_turn("Close the inner task.").await?;
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 7);
+    assert_eq!(requests[3].message_input_audio_urls("user").len(), 1);
+    for request in &requests[4..] {
+        assert_eq!(
+            request.message_input_audio_urls("user").len(),
+            usize::from(previously_sampled)
+        );
+    }
+    assert_eq!(
+        requests[6].function_call_output_text("close").as_deref(),
+        Some("Spine close accepted.")
+    );
+    assert!(requests[6].body_contains_text("Transcript only."));
+    Ok(())
+}
+
+#[test_case(ThreadHistoryMode::Legacy; "legacy")]
+#[test_case(ThreadHistoryMode::Paginated; "paginated")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spine_audio_retry_preserves_the_open_scope(mode: ThreadHistoryMode) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let mock = mount_response_sequence(
+        &server,
+        vec![
+            spine_call("open", "open", r#"{"summary":"Listen"}"#),
+            responses::sse_response(sse(vec![
+                responses::ev_reasoning_item("stale", &["Earlier reasoning"], &[]),
+                ev_assistant_message("child", "Private child notes."),
+                ev_completed("child"),
+            ])),
+            rejection(COMBINED),
+            streamed_rejection(""),
+            spine_call("close", "close", r#"{"memory":"Recording verified."}"#),
+            accepted("done"),
+            accepted("resumed"),
+        ],
+    )
+    .await;
+    let builder = || audio_session(/*spine*/ true).with_history_mode(mode);
+    let test = builder().build_with_auto_env(&server).await?;
+    assert_eq!(submit(&test, &["old", "old", "recent"]).await?, None);
+    assert_eq!(submit(&test, &["current"]).await?, None);
+    let resumed = builder().restart_with_auto_env(&server, &test).await?;
+    resumed.submit_text_turn("Continue.").await?;
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 7);
+    assert_eq!(
+        requests[2].message_input_audio_file_ids("user"),
+        ["old", "old", "recent", "current"]
+    );
+    assert_eq!(
+        requests[3].message_input_audio_file_ids("user"),
+        ["old", "recent", "current"]
+    );
+    assert_eq!(requests[2].inputs_of_type("reasoning").len(), 1);
+    assert!(requests[4].body_contains_text("Private child notes."));
+    assert_eq!(
+        requests[5].function_call_output_text("close").as_deref(),
+        Some("Spine close accepted.")
+    );
+    for request in &requests[4..] {
+        assert_eq!(
+            request.message_input_audio_file_ids("user"),
+            ["recent", "current"]
+        );
+        assert!(request.inputs_of_type("reasoning").is_empty());
+    }
+    for request in &requests[5..] {
+        assert!(request.body_contains_text("Recording verified."));
+        assert!(!request.body_contains_text("Private child notes."));
     }
     Ok(())
 }

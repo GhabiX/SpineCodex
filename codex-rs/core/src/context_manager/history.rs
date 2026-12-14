@@ -1037,6 +1037,9 @@ impl ContextManager {
     /// sequence numbers, but take the rewrite generation and session-wide facts
     /// (including accepted uploads) from the same live snapshot.
     pub(crate) fn with_session_state(mut self, history: &Self) -> Self {
+        // Projected frames can outnumber the recorded inputs. Only actual
+        // inputs advance the watermark for a subsequent audio rejection.
+        self.sampling.clone_from(&history.sampling);
         self.history_version = history.history_version;
         self.reset_version = history.reset_version;
         self.retained_context = Arc::clone(&history.retained_context);
@@ -1079,6 +1082,15 @@ impl ContextManager {
 
     pub(crate) fn checkpoint_sampling(&mut self, items: &mut [ResponseItemEnvelope]) {
         self.sampling.checkpoint(items);
+    }
+
+    /// Once a projected checkpoint is installed, its generated frames occupy
+    /// real history positions. Reserve their identities without marking delivery.
+    pub(crate) fn reserve_projected_sequences(&mut self, items: &[ResponseItemEnvelope]) {
+        self.sampling.last_sequence = items
+            .iter()
+            .filter_map(|item| item.metadata.as_ref()?.history_sequence)
+            .fold(self.sampling.last_sequence, u64::max);
     }
 
     // Estimate token usage using byte-based heuristics from the truncation helpers.

@@ -20,6 +20,7 @@ use spine_core::host::SamplingFinish;
 use spine_core::host::SamplingHandle;
 use spine_core::host::SamplingRuntime;
 use spine_core::host::SamplingTerminal;
+use spine_core::host::SourceCellId;
 use spine_core::host::SpineCompactBarrierV1;
 use spine_core::host::SpineConfig;
 use spine_core::host::SpineOperationFact;
@@ -93,7 +94,8 @@ pub(crate) struct CodexSpineCoordinator {
     pub(crate) runtime: SamplingRuntime,
     runtime_config: SpineConfig,
     next_boundary: u64,
-    source_items: BTreeMap<spine_core::host::SourceCellId, ResponseItemEnvelope>,
+    source_items: BTreeMap<SourceCellId, ResponseItemEnvelope>,
+    audio_edits: BTreeMap<SourceCellId, Option<ResponseItemEnvelope>>,
     replay_seed: Option<Vec<ReplaySeedItem>>,
     node_prompt: String,
     pub(crate) durability_fault: Option<String>,
@@ -123,6 +125,7 @@ impl CodexSpineCoordinator {
             runtime_config: config,
             next_boundary: 0,
             source_items: BTreeMap::new(),
+            audio_edits: BTreeMap::new(),
             replay_seed: Some(Vec::new()),
             node_prompt,
             durability_fault: None,
@@ -156,10 +159,13 @@ impl CodexSpineCoordinator {
         let source_ids = self.runtime.observe_source(characters)?;
         self.source_items
             .extend(source_ids.into_iter().zip(projected_items));
-        self.prepare_live_context()
+        self.prepare_live_context(None)
     }
 
-    fn prepare_live_context(&self) -> Result<PreparedCodexContextPlan, CoordinatorError> {
+    fn prepare_live_context(
+        &self,
+        source_positions: Option<&mut BTreeMap<usize, SourceCellId>>,
+    ) -> Result<PreparedCodexContextPlan, CoordinatorError> {
         let plan = self.runtime.preview_context_plan()?;
         let snapshot = self.runtime.source_snapshot();
         let node_context_costs = self
@@ -169,6 +175,8 @@ impl CodexSpineCoordinator {
             &plan,
             &snapshot,
             &self.source_items,
+            &self.audio_edits,
+            source_positions,
             &node_context_costs,
             &self.node_prompt,
         )?)
@@ -261,6 +269,8 @@ impl CodexSpineCoordinator {
             prepared.context_plan(),
             &self.runtime.source_snapshot(),
             &self.source_items,
+            &self.audio_edits,
+            None,
             &node_context_costs,
             &self.node_prompt,
         ) {

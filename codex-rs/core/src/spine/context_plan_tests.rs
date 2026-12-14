@@ -62,6 +62,8 @@ fn canonical_context_preserves_oversized_base_item() {
         &snapshot,
         &BTreeMap::from([(source_id, item.into())]),
         &BTreeMap::new(),
+        None,
+        &BTreeMap::new(),
         "",
     )
     .expect("Base-owned source items are not rewritten by the Spine gate");
@@ -114,6 +116,8 @@ fn user_anchor_is_a_separate_bounded_item_before_an_unchanged_base_source() {
         &recipe,
         &snapshot,
         &BTreeMap::from([(source_id, source_item.clone().into())]),
+        &BTreeMap::new(),
+        None,
         &BTreeMap::new(),
         "",
     )
@@ -181,6 +185,8 @@ fn canonical_context_preserves_oversized_native_tool_output() {
         &recipe,
         &snapshot,
         &BTreeMap::from([(source_id, item.clone().into())]),
+        &BTreeMap::new(),
+        None,
         &BTreeMap::new(),
         "",
     )
