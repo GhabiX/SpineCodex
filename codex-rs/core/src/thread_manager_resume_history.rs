@@ -41,8 +41,6 @@ impl ThreadManagerState {
             .await
     }
 
-    /// Keep the exact context and revision checked by the caller. Only paginated
-    /// Spine replay needs earlier records outside that model window.
     pub(crate) async fn resumed_history_from_context(
         &self,
         metadata: &StoredThread,

@@ -46,7 +46,7 @@ impl ThreadContextIds {
         self.request_ids_for_key(&thread.to_string())
     }
 
-    /// Spine forks with explicit cache affinity share the prompt prefix namespace.
+    /// Requests with the same resolved cache key share the prompt prefix namespace.
     pub fn request_ids_for_key(&self, key: &str) -> RequestIds {
         RequestIds(match &self.0 {
             Allocator::Uuid => {

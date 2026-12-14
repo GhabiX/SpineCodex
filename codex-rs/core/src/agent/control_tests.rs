@@ -4131,7 +4131,6 @@ async fn spawn_agent_full_fork_legacy_compaction_rebuilds_child_instructions_onc
     ] {
         let mut harness = AgentControlHarness::new().await;
         let mut parent_config = harness.config.clone();
-        // This fixture checks the exact native instruction set inherited by the child.
         for feature in [Feature::SpineSpawn, Feature::SpineJit] {
             parent_config
                 .features
