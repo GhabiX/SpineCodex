@@ -8,6 +8,10 @@ use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
 use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1007,6 +1011,7 @@ impl RolloutRecorder {
                 };
 
                 RolloutWriterState {
+                    writer_lock: writer_lock.clone(),
                     writer: None,
                     deferred_creation: true,
                     pending_items: Vec::new(),
@@ -1018,10 +1023,11 @@ impl RolloutRecorder {
                 }
             }
             RolloutRecorderParams::Resume { path } => {
-                let (path, file, ordinal_state) =
+                let (path, writer, ordinal_state) =
                     open_rollout_for_append(path.as_path(), writer_lock.clone()).await?;
                 RolloutWriterState {
-                    writer: Some(JsonlWriter { file }),
+                    writer_lock: writer_lock.clone(),
+                    writer: Some(writer),
                     deferred_creation: false,
                     pending_items: Vec::new(),
                     meta: None,
@@ -1158,7 +1164,7 @@ impl RolloutRecorder {
                 let mut value: Value = match serde_json::from_str(&line) {
                     Ok(value) => value,
                     Err(e) => {
-                        warn!("failed to parse line as JSON: {line:?}, error: {e}");
+                        warn!(column = e.column(), "failed to parse rollout JSON");
                         parse_errors = parse_errors.saturating_add(1);
                         continue;
                     }
@@ -1706,7 +1712,10 @@ fn precompute_new_rollout_path(
     Ok((path, timestamp))
 }
 
-fn open_log_file(path: &Path) -> std::io::Result<File> {
+fn open_log_file(
+    path: &Path,
+    writer_lock: Option<&crate::WriterLockGuard>,
+) -> std::io::Result<File> {
     let refresh_modified_time = !compression::plain_rollout_path(path).try_exists()?;
     let path = compression::materialize_rollout_for_append_blocking(path)?;
     let Some(parent) = path.parent() else {
@@ -1720,11 +1729,12 @@ fn open_log_file(path: &Path) -> std::io::Result<File> {
         .read(true)
         .append(true)
         .create(true)
-        .open(path)?;
+        .open(&path)?;
     if refresh_modified_time {
         refresh_rollout_modified_time(&file)?;
     }
-    ensure_rollout_is_newline_terminated(&mut file)?;
+    let owner = writer_lock.map(|guard| (path.as_path(), guard));
+    ensure_rollout_is_newline_terminated(&mut file, owner)?;
     Ok(file)
 }
 
@@ -1741,9 +1751,10 @@ fn refresh_rollout_modified_time(file: &File) -> std::io::Result<()> {
 /// Mutable state owned by the background rollout writer.
 ///
 /// Items are first appended to `pending_items`; persist/flush/shutdown remove each item from that
-/// queue only after it is written successfully. I/O failures drop the file handle but keep the
-/// unwritten suffix so the next barrier can reopen the file and retry.
+/// queue only after it is written successfully. After an I/O failure the next barrier reopens
+/// the file and retries the unwritten suffix.
 struct RolloutWriterState {
+    writer_lock: Option<Arc<crate::WriterLockGuard>>,
     writer: Option<JsonlWriter>,
     /// True until a newly created rollout is first materialized.
     deferred_creation: bool,
@@ -1830,18 +1841,43 @@ impl RolloutWriterState {
             );
         }
         self.last_logged_error = Some(message);
+        #[cfg(unix)]
+        if self.writer_lock.is_some()
+            && self
+                .writer
+                .as_ref()
+                .is_some_and(|writer| writer.failed_line.is_some())
+        {
+            return;
+        }
         self.writer = None;
     }
 
     async fn ensure_writer_open(&mut self) -> std::io::Result<()> {
-        if self.writer.is_some() {
+        #[cfg(not(unix))]
+        let already_open = self.writer.is_some();
+        #[cfg(unix)]
+        let already_open = self
+            .writer
+            .as_ref()
+            .is_some_and(|writer| writer.failed_line.is_none());
+        if already_open {
             return Ok(());
         }
 
-        let file = open_log_file(self.rollout_path.as_path())?;
-        self.writer = Some(JsonlWriter {
-            file: tokio::fs::File::from_std(file),
-        });
+        let file = open_log_file(self.rollout_path.as_path(), self.writer_lock.as_deref())?;
+        #[cfg(unix)]
+        let recovered_line = match self.writer.as_ref() {
+            Some(failed_writer) => failed_writer.recovered_line_in(&file).await?,
+            None => false,
+        };
+        let writer = JsonlWriter::new(file)?;
+        #[cfg(unix)]
+        let writer = JsonlWriter {
+            recovered_line,
+            ..writer
+        };
+        self.writer = Some(writer);
         self.deferred_creation = false;
         Ok(())
     }
@@ -1987,23 +2023,21 @@ pub async fn append_rollout_item_to_path(
     rollout_path: &Path,
     item: &RolloutItem,
 ) -> std::io::Result<()> {
-    let (_rollout_path, file, ordinal_state) =
+    let (_rollout_path, mut writer, ordinal_state) =
         open_rollout_for_append(rollout_path, /*writer_lock*/ None).await?;
     let ordinal = ordinal_state.current()?;
-    let mut writer = JsonlWriter { file };
     writer.write_rollout_item(item, ordinal).await
 }
 
 async fn open_rollout_for_append(
     path: &Path,
     writer_lock: Option<Arc<crate::WriterLockGuard>>,
-) -> std::io::Result<(PathBuf, tokio::fs::File, RolloutOrdinalState)> {
+) -> std::io::Result<(PathBuf, JsonlWriter, RolloutOrdinalState)> {
     let refresh_modified_time =
         !tokio::fs::try_exists(compression::plain_rollout_path(path)).await?;
     let path = compression::materialize_rollout_for_append(path, writer_lock.clone()).await?;
     let path_for_open = path.clone();
-    let (file, ordinal_state) = tokio::task::spawn_blocking(move || {
-        let _writer_lock = writer_lock;
+    let (writer, ordinal_state) = tokio::task::spawn_blocking(move || {
         let mut file = File::options()
             .read(true)
             .append(true)
@@ -2011,32 +2045,55 @@ async fn open_rollout_for_append(
         if refresh_modified_time {
             refresh_rollout_modified_time(&file)?;
         }
-        ensure_rollout_is_newline_terminated(&mut file)?;
+        let owner = writer_lock
+            .as_deref()
+            .map(|guard| (path_for_open.as_path(), guard));
+        ensure_rollout_is_newline_terminated(&mut file, owner)?;
         let ordinal_state = ordinal_state_for_rollout(&mut file, path_for_open.as_path())?;
-        Ok::<_, std::io::Error>((file, ordinal_state))
+        Ok::<_, std::io::Error>((JsonlWriter::new(file)?, ordinal_state))
     })
     .await
     .map_err(IoError::other)??;
-    Ok((path, tokio::fs::File::from_std(file), ordinal_state))
+    Ok((path, writer, ordinal_state))
 }
 
-fn ensure_rollout_is_newline_terminated(file: &mut File) -> std::io::Result<()> {
-    if file.metadata()?.len() == 0 {
+fn ensure_rollout_is_newline_terminated(
+    file: &mut File,
+    owner: Option<(&Path, &crate::WriterLockGuard)>,
+) -> std::io::Result<()> {
+    let len = file.metadata()?.len();
+    if len == 0 {
         return Ok(());
     }
 
     file.seek(SeekFrom::End(-1))?;
     let mut final_byte = [0];
     file.read_exact(&mut final_byte)?;
-    if final_byte[0] != b'\n' {
-        file.write_all(b"\n")?;
-        file.flush()?;
+    if final_byte[0] == b'\n' {
+        return Ok(());
     }
+    #[cfg(unix)]
+    if let Some((path, guard)) = owner
+        && super::torn_tail::isolate(file, path, guard, len)?
+    {
+        return Ok(());
+    }
+    #[cfg(not(unix))]
+    let _ = owner;
+
+    file.write_all(b"\n")?;
+    file.flush()?;
     Ok(())
 }
 
 struct JsonlWriter {
     file: tokio::fs::File,
+    #[cfg(unix)]
+    offset: u64,
+    #[cfg(unix)]
+    failed_line: Option<String>,
+    #[cfg(unix)]
+    recovered_line: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -2049,11 +2106,55 @@ struct RolloutLineRef<'a> {
 }
 
 impl JsonlWriter {
+    fn new(file: File) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        let offset = (&file).seek(SeekFrom::End(0))?;
+        Ok(Self {
+            file: tokio::fs::File::from_std(file),
+            #[cfg(unix)]
+            offset,
+            #[cfg(unix)]
+            failed_line: None,
+            #[cfg(unix)]
+            recovered_line: false,
+        })
+    }
+
+    #[cfg(unix)]
+    async fn recovered_line_in(&self, reopened: &File) -> std::io::Result<bool> {
+        let Some(line) = self.failed_line.as_ref() else {
+            return Ok(false);
+        };
+        let failed_file = self.file.metadata().await?;
+        let file = reopened.metadata()?;
+        if failed_file.dev() != file.dev()
+            || failed_file.ino() != file.ino()
+            || file.len() != self.offset + line.len() as u64
+        {
+            return Ok(false);
+        }
+        let mut recovered = [0; 8192];
+        let mut offset = self.offset;
+        for expected in line.as_bytes().chunks(recovered.len()) {
+            let recovered = &mut recovered[..expected.len()];
+            reopened.read_exact_at(recovered, offset)?;
+            if recovered != expected {
+                return Ok(false);
+            }
+            offset += expected.len() as u64;
+        }
+        Ok(true)
+    }
+
     async fn write_rollout_item(
         &mut self,
         rollout_item: &RolloutItem,
         ordinal: Option<u64>,
     ) -> std::io::Result<()> {
+        #[cfg(unix)]
+        if std::mem::take(&mut self.recovered_line) {
+            return Ok(());
+        }
         let timestamp_format: &[FormatItem] = format_description!(
             "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
         );
@@ -2071,9 +2172,25 @@ impl JsonlWriter {
     async fn write_line(&mut self, item: &impl serde::Serialize) -> std::io::Result<()> {
         let mut json = serde_json::to_string(item)?;
         json.push('\n');
-        self.file.write_all(json.as_bytes()).await?;
-        self.file.flush().await?;
-        Ok(())
+        let result = async {
+            self.file.write_all(json.as_bytes()).await?;
+            self.file.flush().await
+        }
+        .await;
+        #[cfg(unix)]
+        {
+            let end = self.offset + json.len() as u64;
+            if result.is_ok() {
+                self.offset = end;
+            } else if tokio::io::AsyncSeekExt::stream_position(&mut self.file)
+                .await
+                .ok()
+                == Some(end - 1)
+            {
+                self.failed_line = Some(json);
+            }
+        }
+        result
     }
 }
 

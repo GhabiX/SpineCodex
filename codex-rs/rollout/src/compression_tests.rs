@@ -96,6 +96,88 @@ async fn full_history_load_preserves_records_and_errors_across_representations()
 }
 
 #[tokio::test]
+async fn full_history_load_counts_split_utf8_at_eof_as_one_parse_error() -> anyhow::Result<()> {
+    let home = TempDir::new()?;
+    let uuid = Uuid::from_u128(20);
+    let thread_id = ThreadId::from_string(&uuid.to_string())?;
+    let path = rollout_path(home.path(), "2025-01-03T12-00-00", uuid);
+    write_rollout(&path, thread_id, "previous message: π")?;
+    let prefix = fs::read(&path)?;
+    let (items, loaded_thread_id, _) = RolloutRecorder::load_rollout_items(&path).await?;
+    let expected = serde_json::to_value((items, loaded_thread_id, 1))?;
+    let tail = "{\"message\":\"😀\"}";
+    let char_start = tail
+        .find('😀')
+        .expect("tail includes a multibyte character");
+
+    for cut in 1..'😀'.len_utf8() {
+        fs::write(
+            &path,
+            [&prefix, &tail.as_bytes()[..char_start + cut]].concat(),
+        )?;
+        let loaded = RolloutRecorder::load_rollout_items(&path).await?;
+        assert_eq!(serde_json::to_value(loaded)?, expected);
+
+        compress_now(&path)?;
+        let loaded = RolloutRecorder::load_rollout_items(&path).await?;
+        assert_eq!(serde_json::to_value(loaded)?, expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn full_history_load_rejects_invalid_split_utf8_records() -> anyhow::Result<()> {
+    let home = TempDir::new()?;
+    let uuid = Uuid::from_u128(21);
+    let thread_id = ThreadId::from_string(&uuid.to_string())?;
+    let path = rollout_path(home.path(), "2025-01-03T12-00-00", uuid);
+    write_rollout(&path, thread_id, "previous message")?;
+    let prefix = fs::read(&path)?;
+
+    for tail in [
+        b"{\"message\":\"\xf0\x9f\n".as_slice(),
+        b"{\"message\":\"\xf0\x9f\n{}\n",
+        b"{\"message\":\"\xff",
+        b"{\"message\":\"\xff\xf0\x9f",
+        b"{\"message\":\xf0\x9f",
+        b"{\"message\":\"\\u\xf0\x9f",
+        b"{}\xf0\x9f",
+        b" \xf0\x9f",
+        b"not JSON\xf0\x9f",
+    ] {
+        fs::write(&path, [&prefix, tail].concat())?;
+        let err = RolloutRecorder::load_rollout_items(&path)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "tail: {tail:?}");
+
+        compress_now(&path)?;
+        let err = RolloutRecorder::load_rollout_items(&path)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "tail: {tail:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn full_history_load_preserves_zstd_error_after_split_utf8() -> anyhow::Result<()> {
+    let home = TempDir::new()?;
+    let path = home.path().join("rollout.jsonl.zst");
+    let tail = b"{\"message\":\"\xf0\x9f";
+    let mut compressed = zstd::stream::encode_all(tail.as_slice(), 0)?;
+    let empty_frame = zstd::stream::encode_all(io::empty(), 0)?;
+    compressed.extend_from_slice(&empty_frame[..empty_frame.len() - 1]);
+    fs::write(&path, compressed)?;
+
+    let err = RolloutRecorder::load_rollout_items(&path)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    Ok(())
+}
+
+#[tokio::test]
 async fn read_session_meta_line_stops_before_invalid_utf8_tail() -> anyhow::Result<()> {
     let home = TempDir::new()?;
     let uuid = Uuid::from_u128(16);

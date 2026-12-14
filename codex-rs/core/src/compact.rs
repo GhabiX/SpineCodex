@@ -50,6 +50,7 @@ use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
+use codex_protocol::models::MessagePhase;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
@@ -380,17 +381,15 @@ async fn run_compact_task_inner_impl(
 
     let history_snapshot = sess.clone_model_context().await;
     let history_items = history_snapshot.annotated_items();
-    let summary_suffix = if matches!(compaction_metadata.phase(), CompactionPhase::PostTurn) {
-        get_last_assistant_message_from_turn(compaction_response.output.iter())
-            .filter(|summary| !summary.trim().is_empty())
-            .ok_or_else(|| {
-                CodexErr::Stream(
-                    "Post-turn compaction completed without an assistant summary".to_string(),
-                )
-            })?
-    } else {
-        get_last_assistant_message_from_turn(history_snapshot.raw_items()).unwrap_or_default()
-    };
+    let summary_suffix = compaction_response.summary.ok_or_else(|| {
+        if matches!(compaction_metadata.phase(), CompactionPhase::PostTurn) {
+            CodexErr::Stream(
+                "Post-turn compaction completed without an assistant summary".to_string(),
+            )
+        } else {
+            CodexErr::Fatal("Local compaction completed without an assistant summary".to_string())
+        }
+    })?;
     let summary_text = format!("{SUMMARY_PREFIX}\n{summary_suffix}");
     let user_messages = collect_annotated_user_messages(history_items);
 
@@ -835,7 +834,7 @@ fn build_compacted_history_with_limit(
 
 struct CompactionResponse {
     response_id: String,
-    output: Vec<ResponseItem>,
+    summary: Option<String>,
 }
 
 async fn drain_to_completed(
@@ -888,8 +887,17 @@ async fn drain_to_completed(
                 usage_metadata,
                 ..
             }) => {
+                let summary = get_last_assistant_message_from_turn(output.iter().filter(|item| {
+                    matches!(
+                        item,
+                        ResponseItem::Message {
+                            phase: None | Some(MessagePhase::FinalAnswer),
+                            ..
+                        }
+                    )
+                }));
                 if !matches!(phase, CompactionPhase::PostTurn) {
-                    for item in std::mem::take(&mut output) {
+                    for item in output {
                         sess.record_annotated_conversation_items(
                             turn_context,
                             turn_context.model_info(),
@@ -919,7 +927,7 @@ async fn drain_to_completed(
                 .await?;
                 return Ok(CompactionResponse {
                     response_id,
-                    output,
+                    summary,
                 });
             }
             Ok(_) => continue,

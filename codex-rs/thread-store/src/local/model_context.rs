@@ -316,13 +316,13 @@ fn load_complete_history_from_lineage_blocking(
         })?;
         let mut reader = BufReader::new(file);
         let mut byte_offset = 0_u64;
-        let mut line = String::new();
+        let mut line = Vec::new();
         while byte_offset < end_byte_offset {
             let line_start_byte_offset = byte_offset;
             line.clear();
             let bytes_read =
                 reader
-                    .read_line(&mut line)
+                    .read_until(b'\n', &mut line)
                     .map_err(|err| ThreadStoreError::Internal {
                         message: format!(
                             "failed to read complete lineage {}: {err}",
@@ -354,6 +354,31 @@ fn load_complete_history_from_lineage_blocking(
                     ),
                 });
             }
+            let line = match std::str::from_utf8(&line) {
+                Ok(line) => line,
+                Err(err)
+                    if segment.end.is_none()
+                        && byte_offset == end_byte_offset
+                        && codex_rollout::split_utf8_json_prefix_len(&line).is_some() =>
+                {
+                    tracing::warn!(
+                        rollout_path = %segment.rollout_path.display(),
+                        line_start_byte_offset,
+                        line_end_byte_offset = byte_offset,
+                        error = %err,
+                        "skipping torn complete lineage record"
+                    );
+                    continue;
+                }
+                Err(err) => {
+                    return Err(ThreadStoreError::Internal {
+                        message: format!(
+                            "failed to read complete lineage {}: {err}",
+                            segment.rollout_path.display()
+                        ),
+                    });
+                }
+            };
             if line.trim().is_empty() {
                 continue;
             }

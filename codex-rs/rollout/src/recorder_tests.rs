@@ -149,8 +149,8 @@ fn append_repair_terminates_nonempty_rollout_tail() -> std::io::Result<()> {
     let home = TempDir::new().expect("temp dir");
     let rollout_path = home.path().join("rollout.jsonl");
     fs::write(&rollout_path, b"{\"type\":\"event_msg\"}")?;
-    drop(open_log_file(&rollout_path)?);
-    drop(open_log_file(&rollout_path)?);
+    drop(open_log_file(&rollout_path, None)?);
+    drop(open_log_file(&rollout_path, None)?);
 
     assert_eq!(fs::read(&rollout_path)?, b"{\"type\":\"event_msg\"}\n");
     Ok(())
@@ -167,11 +167,285 @@ async fn opening_existing_rollout_preserves_modified_time() -> std::io::Result<(
         .open(&rollout_path)?
         .set_times(std::fs::FileTimes::new().set_modified(modified))?;
 
-    drop(open_log_file(&rollout_path)?);
+    drop(open_log_file(&rollout_path, None)?);
     assert_eq!(fs::metadata(&rollout_path)?.modified()?, modified);
 
     drop(open_rollout_for_append(&rollout_path, /*writer_lock*/ None).await?);
     assert_eq!(fs::metadata(&rollout_path)?.modified()?, modified);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn owned_resume_torn_tail_is_backed_up_and_replaced() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    for mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
+        let mut tail = br#"{"timestamp":"2026-07-09T00:00:05Z","ordinal":5,"type":"compacted","payload":{"message":"partial"#.to_vec();
+        if mode == ThreadHistoryMode::Legacy {
+            tail.extend_from_slice(&[0xe4, 0xb8]);
+        }
+        let home = TempDir::new()?;
+        let config = test_config(home.path());
+        let thread_id = ThreadId::new();
+        let day = home.path().join("sessions/2026/07/09");
+        fs::create_dir_all(&day)?;
+        let name_id = if mode == ThreadHistoryMode::Paginated {
+            format!("{thread_id}_{}", ThreadId::new())
+        } else {
+            thread_id.to_string()
+        };
+        let path = day.join(format!("rollout-2026-07-09T00-00-00-{name_id}.jsonl"));
+        let mut meta = paginated_session_meta_item(thread_id, &day);
+        if let RolloutItem::SessionMeta(line) = &mut meta {
+            line.meta.history_mode = mode;
+        }
+        let ordinals = if mode == ThreadHistoryMode::Paginated {
+            [Some(0), Some(4), Some(5), Some(6)]
+        } else {
+            [None; 4]
+        };
+        let prefix = [meta, agent_message_item("before")]
+            .into_iter()
+            .zip(ordinals)
+            .map(|(item, ordinal)| {
+                serde_json::to_string(&RolloutLine {
+                    timestamp: "2026-07-09T00:00:00Z".to_string(),
+                    ordinal,
+                    item,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .join("\n")
+            + "\n";
+        let mut original = prefix.as_bytes().to_vec();
+        original.extend_from_slice(&tail);
+        fs::write(&path, &original)?;
+
+        let locks = Arc::new(crate::WriterLockCoordinator::new(home.path()));
+        let recorder = RolloutRecorder::new_with_writer_lock(
+            &config,
+            RolloutRecorderParams::resume(path.clone()),
+            Arc::new(locks.acquire(thread_id)?),
+        )
+        .await?;
+        recorder.shutdown().await?;
+        drop(recorder);
+        assert_eq!(fs::read(&path)?, prefix.as_bytes());
+        let backups = home.path().join(format!(".rollout-tails-{thread_id}"));
+        assert_eq!(fs::metadata(&backups)?.permissions().mode() & 0o777, 0o700);
+        let sidecar = fs::read_dir(&backups)?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .next()
+            .expect("raw torn tail sidecar");
+        assert_eq!(fs::read(sidecar.path())?, tail);
+        assert_eq!(sidecar.metadata()?.permissions().mode() & 0o777, 0o600);
+
+        let parked = home.path().join("original-backup");
+        fs::write(&path, &original)?;
+        fs::rename(sidecar.path(), &parked)?;
+        std::os::unix::fs::symlink(&parked, sidecar.path())?;
+        assert!(
+            RolloutRecorder::new_with_writer_lock(
+                &config,
+                RolloutRecorderParams::resume(path.clone()),
+                Arc::new(locks.acquire(thread_id)?),
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(fs::read(&path)?, original);
+        assert_eq!(fs::read(&parked)?, tail);
+        fs::remove_file(sidecar.path())?;
+        fs::rename(parked, sidecar.path())?;
+
+        for message in ["first resume", "second resume"] {
+            let recorder = RolloutRecorder::new_with_writer_lock(
+                &config,
+                RolloutRecorderParams::resume(path.clone()),
+                Arc::new(locks.acquire(thread_id)?),
+            )
+            .await?;
+            recorder
+                .record_canonical_items(&[agent_message_item(message)])
+                .await?;
+            recorder.shutdown().await?;
+            drop(recorder);
+        }
+
+        assert!(fs::read(&path)?.starts_with(prefix.as_bytes()));
+        let recovered = read_rollout_lines(&path)?;
+        assert_eq!(
+            recovered
+                .iter()
+                .map(|line| line.ordinal)
+                .collect::<Vec<_>>(),
+            ordinals
+        );
+        assert_eq!(fs::read_dir(&day)?.count(), 1);
+        assert_eq!(fs::read_dir(&backups)?.count(), 1);
+        assert_eq!(fs::read(sidecar.path())?, tail);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn backup_cleanup_requires_an_owned_directory() -> anyhow::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::symlink;
+
+    let home = TempDir::new()?;
+    let uuid = Uuid::now_v7();
+    let thread = ThreadId::from_u128(uuid.as_u128());
+    let path = write_session_file(home.path(), "2025-01-03T00-00-00", uuid)?;
+    let mut original = fs::read(&path)?;
+    original.extend_from_slice(br#"{"type":"compacted","payload":{"message":"unfinished"#);
+    fs::write(&path, &original)?;
+    let directory = home.path().join(format!(".rollout-tails-{uuid}"));
+    let outside = TempDir::new()?;
+    let name = path.file_name().expect("rollout").to_string_lossy();
+    let pending = format!(".{name}.torn-tail-90-pending-abcdef");
+    fs::write(outside.path().join(&pending), b"external")?;
+    symlink(outside.path(), &directory)?;
+    let locks = Arc::new(crate::WriterLockCoordinator::new(home.path()));
+    let guard = Arc::new(locks.acquire(thread)?);
+    assert!(
+        RolloutRecorder::new_with_writer_lock(
+            &test_config(home.path()),
+            RolloutRecorderParams::resume(path.clone()),
+            Arc::clone(&guard),
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(fs::read(&path)?, original);
+    assert!(guard.delete_rollout_tail_backups().is_err());
+    assert_eq!(fs::read(outside.path().join(&pending))?, b"external");
+    fs::remove_file(&directory)?;
+
+    fs::DirBuilder::new().mode(0o700).create(&directory)?;
+    let foreign = directory.join(format!(".{name}.torn-tail-user-data"));
+    fs::write(&foreign, b"unrelated")?;
+    assert!(guard.delete_rollout_tail_backups().is_err());
+    assert_eq!(fs::read(&foreign)?, b"unrelated");
+    fs::remove_file(foreign)?;
+    fs::write(directory.join(pending), b"partial")?;
+    guard.delete_rollout_tail_backups()?;
+    guard.delete_rollout_tail_backups()?;
+    assert!(!directory.exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn owned_resume_torn_tail_preserves_complete_and_other_invalid_records() -> anyhow::Result<()>
+{
+    let known = serde_json::to_vec(&RolloutLine {
+        timestamp: "2026-07-09T00:00:00Z".to_string(),
+        ordinal: None,
+        item: agent_message_item("valid unterminated"),
+    })?;
+    for tail in [
+        known.as_slice(),
+        br#"{"timestamp":"2026-07-09T00:00:00Z","type":"unknown","payload":{}}"#,
+        br#"{"type":!}"#,
+        br#"{"note":"\uZ"#,
+        b"{\"note\":\"\\u0\xe4\xb8",
+        b"{\"type\":\"compacted\",\"message\":\"\xff",
+        b"{\"type\":\"compacted\",\n",
+    ] {
+        let home = TempDir::new()?;
+        let uuid = Uuid::now_v7();
+        let path = write_session_file(home.path(), "2025-01-03T00-00-00", uuid)?;
+        let mut expected = fs::read(&path)?;
+        expected.extend_from_slice(tail);
+        fs::write(&path, &expected)?;
+        if !expected.ends_with(b"\n") {
+            expected.push(b'\n');
+        }
+        let config = test_config(home.path());
+        let locks = Arc::new(crate::WriterLockCoordinator::new(home.path()));
+        let recorder = RolloutRecorder::new_with_writer_lock(
+            &config,
+            RolloutRecorderParams::resume(path.clone()),
+            Arc::new(locks.acquire(ThreadId::from_u128(uuid.as_u128()))?),
+        )
+        .await?;
+        recorder.shutdown().await?;
+        assert_eq!(fs::read(&path)?, expected);
+        assert!(!home.path().join(format!(".rollout-tails-{uuid}")).exists());
+        assert_eq!(
+            fs::read_dir(path.parent().expect("rollout directory"))?.count(),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn owned_resume_torn_tail_leaves_unowned_rollouts_intact() -> anyhow::Result<()> {
+    use std::os::unix::fs::symlink;
+
+    for scenario in [
+        "wrong lock",
+        "wrong header",
+        "external",
+        "symlink",
+        "hardlink",
+    ] {
+        let home = TempDir::new()?;
+        let external = TempDir::new()?;
+        let uuid = Uuid::now_v7();
+        let thread_id = ThreadId::from_u128(uuid.as_u128());
+        let root = if matches!(scenario, "external" | "symlink") {
+            external.path()
+        } else {
+            home.path()
+        };
+        let path = write_session_file(root, "2025-01-03T00-00-00", uuid)?;
+        let mut prefix = fs::read_to_string(&path)?;
+        if scenario == "wrong header" {
+            prefix = prefix.replace(&uuid.to_string(), &ThreadId::new().to_string());
+        }
+        let mut original = prefix.into_bytes();
+        original.extend_from_slice(br#"{"timestamp":"2026-07-09T00:00:00Z","type":"compacted","#);
+        fs::write(&path, &original)?;
+        let resume_path = if scenario == "symlink" {
+            symlink(
+                external.path().join("sessions"),
+                home.path().join("sessions"),
+            )?;
+            home.path().join(path.strip_prefix(external.path())?)
+        } else {
+            path.clone()
+        };
+        if scenario == "hardlink" {
+            fs::hard_link(&path, external.path().join("alias.jsonl"))?;
+        }
+        let config = test_config(home.path());
+        let locks = Arc::new(crate::WriterLockCoordinator::new(home.path()));
+        let lock_id = if scenario == "wrong lock" {
+            ThreadId::new()
+        } else {
+            thread_id
+        };
+        let recorder = RolloutRecorder::new_with_writer_lock(
+            &config,
+            RolloutRecorderParams::resume(resume_path),
+            Arc::new(locks.acquire(lock_id)?),
+        )
+        .await?;
+        recorder.shutdown().await?;
+        original.push(b'\n');
+        assert_eq!(fs::read(&path)?, original, "{scenario}");
+        assert_eq!(
+            fs::read_dir(path.parent().expect("rollout directory"))?.count(),
+            1
+        );
+    }
     Ok(())
 }
 
@@ -191,7 +465,7 @@ fn open_log_file_materializes_rollout_when_acl_denies_timestamp_changes() -> any
         .output()?;
     assert!(acl.status.success(), "{acl:?}");
 
-    let mut file = open_log_file(&rollout_path)?;
+    let mut file = open_log_file(&rollout_path, None)?;
     file.write_all(b"appended\n")?;
     drop(file);
 
@@ -1036,9 +1310,8 @@ async fn writer_state_retries_write_error_before_reporting_flush_success() -> st
     File::create(&rollout_path)?;
     let read_only_file = std::fs::OpenOptions::new().read(true).open(&rollout_path)?;
     let mut state = RolloutWriterState {
-        writer: Some(JsonlWriter {
-            file: tokio::fs::File::from_std(read_only_file),
-        }),
+        writer_lock: None,
+        writer: Some(JsonlWriter::new(read_only_file)?),
         deferred_creation: false,
         pending_items: Vec::new(),
         meta: None,
@@ -1064,6 +1337,151 @@ async fn writer_state_retries_write_error_before_reporting_flush_success() -> st
         text_after_retry.contains("queued-after-writer-error"),
         "flush should retry after reopening and write buffered items"
     );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn owned_writer_retry_keeps_only_complete_lines() -> anyhow::Result<()> {
+    let home = TempDir::new()?;
+    let uuid = Uuid::now_v7();
+    let thread_id = ThreadId::from_u128(uuid.as_u128());
+    let path = write_session_file(home.path(), "2025-01-03T00-00-00", uuid)?;
+    let prefix = fs::read(&path)?;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)?
+        .write_all(br#"{"type":"event_msg","payload":{"message":"partial"#)?;
+    let locks = Arc::new(crate::WriterLockCoordinator::new(home.path()));
+    let mut state = RolloutWriterState {
+        writer_lock: Some(Arc::new(locks.acquire(thread_id)?)),
+        writer: Some(JsonlWriter::new(File::open(&path)?)?),
+        deferred_creation: false,
+        pending_items: vec![agent_message_item("after retry")],
+        meta: None,
+        cwd: home.path().to_path_buf(),
+        rollout_path: path.clone(),
+        ordinal_state: RolloutOrdinalState::Legacy,
+        last_logged_error: None,
+    };
+    state.flush().await?;
+    let after = fs::read(path)?;
+    let appended = after
+        .strip_prefix(prefix.as_slice())
+        .expect("original prefix");
+    let line = crate::parse_rollout_line_bytes(appended)?;
+    assert_eq!(
+        serde_json::to_value(line.item)?,
+        serde_json::to_value(agent_message_item("after retry"))?
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn owned_writer_retry_does_not_duplicate_a_record_missing_only_its_newline()
+-> anyhow::Result<()> {
+    const IN_CHILD: &str = "CODEX_TEST_ROLLOUT_NEWLINE_WRITE_LIMIT";
+    if std::env::var_os(IN_CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .arg("--exact")
+            .arg(
+                concat!(
+                    module_path!(),
+                    "::owned_writer_retry_does_not_duplicate_a_record_missing_only_its_newline"
+                )
+                .trim_start_matches("codex_rollout::"),
+            )
+            .env(IN_CHILD, "1")
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return Ok(());
+    }
+
+    check_owned_writer_retry_missing_newline(Some(5), [Some(0), Some(4), Some(5), Some(6)]).await?;
+    check_owned_writer_retry_missing_newline(None, [None; 4]).await
+}
+
+#[cfg(unix)]
+async fn check_owned_writer_retry_missing_newline(
+    first_ordinal: Option<u64>,
+    expected_ordinals: [Option<u64>; 4],
+) -> anyhow::Result<()> {
+    let home = TempDir::new()?;
+    let uuid = Uuid::now_v7();
+    let thread_id = ThreadId::from_u128(uuid.as_u128());
+    let path = write_session_file(home.path(), "2025-01-03T00-00-00", uuid)?;
+    if first_ordinal.is_some() {
+        write_paginated_rollout(&path, thread_id, &[4])?;
+    }
+    let config = test_config(home.path());
+    let locks = Arc::new(crate::WriterLockCoordinator::new(home.path()));
+    let recorder = RolloutRecorder::new_with_writer_lock(
+        &config,
+        RolloutRecorderParams::resume(path.clone()),
+        Arc::new(locks.acquire(thread_id)?),
+    )
+    .await?;
+    let repeated = agent_message_item("two legitimate copies");
+
+    let start = fs::metadata(&path)?.len();
+    let line = serde_json::to_vec(&RolloutLineRef {
+        timestamp: "2026-07-09T00:00:00.000Z".to_string(),
+        ordinal: first_ordinal,
+        item: &repeated,
+    })?;
+    let mut original_limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
+    // SAFETY: Only the subprocess changes its own signal disposition and file size limit.
+    let result = unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+        libc::getrlimit(libc::RLIMIT_FSIZE, original_limit.as_mut_ptr())
+    };
+    assert_eq!(result, 0);
+    // SAFETY: getrlimit succeeded and initialized the value.
+    let original_limit = unsafe { original_limit.assume_init() };
+    let limit = libc::rlimit {
+        rlim_cur: (start + line.len() as u64).try_into()?,
+        rlim_max: original_limit.rlim_max,
+    };
+    // SAFETY: Both calls pass initialized limits and change only the isolated subprocess.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) }, 0);
+    recorder
+        .record_canonical_items(&[repeated.clone(), repeated.clone()])
+        .await?;
+    let result = recorder.flush().await;
+    assert_eq!(
+        unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &original_limit) },
+        0
+    );
+    assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EFBIG));
+    let contents = fs::read(&path)?;
+    assert!(!contents.ends_with(b"\n"));
+    let partial = crate::parse_rollout_line_bytes(&contents[usize::try_from(start)?..])?;
+    assert_eq!(partial.ordinal, first_ordinal);
+    assert_eq!(
+        serde_json::to_value(partial.item)?,
+        serde_json::to_value(&repeated)?
+    );
+
+    recorder.flush().await?;
+    recorder.shutdown().await?;
+    let lines = read_rollout_lines(&path)?;
+    assert_eq!(
+        lines.iter().map(|line| line.ordinal).collect::<Vec<_>>(),
+        expected_ordinals
+    );
+    for line in &lines[2..] {
+        assert_eq!(
+            serde_json::to_value(&line.item)?,
+            serde_json::to_value(&repeated)?
+        );
+    }
     Ok(())
 }
 

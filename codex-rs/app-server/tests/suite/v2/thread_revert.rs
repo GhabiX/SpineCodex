@@ -430,8 +430,21 @@ async fn spine_thread_revert_replaces_paginated_history_before_turn() -> Result<
 
 async fn paginated_history_replacement_before_turn(spine_enabled: bool) -> Result<()> {
     let server = responses::start_mock_server().await;
-    let response_mock =
-        responses::mount_sse_sequence(&server, vec![responses::sse_completed("done"); 4]).await;
+    let summary = "summary during model switch";
+    let response_mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse_completed("first"),
+            responses::sse(vec![
+                responses::ev_response_created("compact"),
+                responses::ev_assistant_message("summary", summary),
+                responses::ev_completed("compact"),
+            ]),
+            responses::sse_completed("second"),
+            responses::sse_completed("third"),
+        ],
+    )
+    .await;
     let codex_home = TempDir::new()?;
     let config = MockResponsesConfig::new(&server.uri())
         .with_model("gpt-5.5")
@@ -471,8 +484,16 @@ async fn paginated_history_replacement_before_turn(spine_enabled: bool) -> Resul
                 ..Default::default()
             })
             .await?;
+        assert_eq!(completed.turn.status, TurnStatus::Completed);
         turn_ids.push(completed.turn.id);
     }
+    let requests = response_mock.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[2].body_json()["input"]
+            .to_string()
+            .contains(summary)
+    );
 
     let ThreadRevertResponse {
         thread: reverted_thread,
@@ -595,21 +616,33 @@ async fn paginated_history_replacement_before_turn(spine_enabled: bool) -> Resul
             ..Default::default()
         })
         .await?;
-    let body = response_mock
-        .last_request()
-        .expect("third turn request")
-        .body_json();
+    assert_eq!(third_turn.turn.status, TurnStatus::Completed);
+    let request = response_mock.last_request().expect("third turn request");
+    let body = request.body_json();
     assert_eq!(body["service_tier"], "priority");
     assert!(
         !body["instructions"]
             .as_str()
             .is_some_and(|instructions| { instructions.contains("# Personality") })
     );
-    let model_input = body["input"].clone();
-    let model_input = serde_json::to_string(&model_input)?;
-    assert!(model_input.contains(r#""text":"first""#));
+    let user_texts = request.message_input_texts("user");
+    let (first, third) = if spine_enabled {
+        ("[U1]\nfirst", "[U2]\nthird")
+    } else {
+        ("first", "third")
+    };
+    assert!(
+        user_texts.iter().any(|text| text == first),
+        "{user_texts:?}"
+    );
+    assert!(
+        user_texts.iter().any(|text| text == third),
+        "{user_texts:?}"
+    );
+    let model_input = body["input"].to_string();
+    assert!(!model_input.contains(summary));
     assert!(!model_input.contains(r#""text":"second""#));
-    assert!(model_input.contains(r#""text":"third""#));
+    assert!(!model_input.contains(r#"\nsecond""#));
     assert_eq!(
         turn_ids_from_cursor(
             &mut mcp,

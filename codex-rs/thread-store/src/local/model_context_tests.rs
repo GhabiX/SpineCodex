@@ -159,6 +159,132 @@ async fn stops_at_newest_usable_compaction_and_keeps_companions() {
 }
 
 #[tokio::test]
+async fn complete_paginated_history_recovers_split_utf8_at_the_leaf_tail() {
+    let home = TempDir::new().expect("temp dir");
+    let uuid = Uuid::from_u128(/*v*/ 1011);
+    let thread_id = ThreadId::from_string(&uuid.to_string()).expect("thread id");
+    let prior_exchange = [
+        turn_started("saved-turn"),
+        user_message("saved message 中文"),
+        completed_user_message("saved-turn", "saved message 中文"),
+        turn_context(home.path(), "saved-turn"),
+        turn_complete("saved-turn"),
+    ];
+    let path = write_ordinaled_paginated_rollout(
+        home.path(),
+        "2025-01-03T13-00-10",
+        uuid,
+        prior_exchange.clone(),
+    );
+    let session_meta = codex_rollout::read_session_meta_line(&path)
+        .await
+        .expect("read the original metadata");
+    let params = LoadThreadHistoryParams {
+        thread_id,
+        include_archived: false,
+    };
+    OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("open session file")
+        .write_all(
+            b"{\"timestamp\":\"2025-01-03T13:00:11Z\",\"ordinal\":6,\"type\":\"compacted\",\"payload\":{\"message\":\"\xE4\xB8",
+        )
+        .expect("append a split UTF-8 compact record");
+    let store = LocalThreadStore::new(test_config(home.path()), /*state_db*/ None);
+    store
+        .load_latest_model_context(params.clone())
+        .await
+        .expect("load context before canonical replay on cold resume");
+    let complete = store
+        .load_complete_history(params)
+        .await
+        .expect("load complete history with a torn leaf record");
+
+    let expected = std::iter::once(RolloutItem::SessionMeta(Box::new(session_meta)))
+        .chain(prior_exchange)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        serde_json::to_value(complete.items).expect("serialize complete history"),
+        serde_json::to_value(expected).expect("serialize expected exchange")
+    );
+    assert_eq!(
+        complete.revision,
+        super::super::history_revision::read(&path).await
+    );
+}
+
+#[tokio::test]
+async fn complete_paginated_history_rejects_other_invalid_utf8() {
+    for line in [
+        b"{\"type\":\"compacted\",\"payload\":{\"message\":\"\xE4\xB8\n".as_slice(),
+        b"{\"type\":\"compacted\",\"payload\":{\"message\":\"\xFF",
+        b"{\"type\":\"compacted\",\"payload\":\xE4\xB8",
+    ] {
+        let home = TempDir::new().expect("temp dir");
+        let uuid = Uuid::from_u128(/*v*/ 1012);
+        let thread_id = ThreadId::from_string(&uuid.to_string()).expect("thread id");
+        let path = write_ordinaled_paginated_rollout(home.path(), "2025-01-03T13-00-11", uuid, []);
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open session file")
+            .write_all(line)
+            .expect("append invalid UTF-8");
+        if line.ends_with(b"\n") {
+            append_items(&path, [user_message("valid later record")]);
+        }
+        let store = LocalThreadStore::new(test_config(home.path()), /*state_db*/ None);
+        let result = store
+            .load_complete_history(LoadThreadHistoryParams {
+                thread_id,
+                include_archived: false,
+            })
+            .await;
+        assert!(matches!(result, Err(ThreadStoreError::Internal { .. })));
+    }
+}
+
+#[tokio::test]
+async fn complete_paginated_history_rejects_split_utf8_in_a_frozen_ancestor() {
+    let home = TempDir::new().expect("temp dir");
+    let parent_uuid = Uuid::from_u128(/*v*/ 1013);
+    let parent_id = ThreadId::from_string(&parent_uuid.to_string()).expect("parent id");
+    let parent_path = write_ordinaled_paginated_rollout(
+        home.path(),
+        "2025-01-03T13-00-12",
+        parent_uuid,
+        [user_message("saved ancestor message")],
+    );
+    OpenOptions::new()
+        .append(true)
+        .open(&parent_path)
+        .expect("open ancestor file")
+        .write_all(b"{\"type\":\"compacted\",\"payload\":{\"message\":\"\xE4\xB8")
+        .expect("append a split UTF-8 compact record");
+    let child_uuid = Uuid::from_u128(/*v*/ 1014);
+    let child_id = ThreadId::from_string(&child_uuid.to_string()).expect("child id");
+    let child_path =
+        write_ordinaled_paginated_rollout(home.path(), "2025-01-03T13-00-13", child_uuid, []);
+    set_history_base(
+        &child_path,
+        HistoryPosition {
+            thread_id: parent_id,
+            end_ordinal_exclusive: 3,
+            end_byte_offset: parent_path.metadata().expect("ancestor metadata").len(),
+        },
+    );
+    let store = LocalThreadStore::new(test_config(home.path()), /*state_db*/ None);
+    let result = store
+        .load_complete_history(LoadThreadHistoryParams {
+            thread_id: child_id,
+            include_archived: false,
+        })
+        .await;
+    assert!(matches!(result, Err(ThreadStoreError::Internal { .. })));
+}
+
+#[tokio::test]
 async fn complete_history_revision_tracks_the_loaded_snapshot() {
     for history_mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
         let home = TempDir::new().expect("temp dir");

@@ -1181,12 +1181,20 @@ impl ContextManager {
             .fold(0i64, i64::saturating_add)
     }
 
-    /// This function enforces a couple of invariants on the in-memory history:
-    /// 1. every call (function/custom) has a corresponding output entry
-    /// 2. every output has a corresponding call entry or names an external tool event
-    /// 3. unsupported image and audio content is stripped from messages and tool outputs
+    /// Normalizes a history snapshot for a model request.
+    /// 1. raw compaction outputs are excluded
+    /// 2. every call (function/custom) has a corresponding output entry
+    /// 3. every output has a corresponding call entry or names an external tool event
+    /// 4. unsupported image and audio content is stripped from messages and tool outputs
     pub(crate) fn normalize_history(&mut self, input_modalities: &[InputModality]) {
         let items = Arc::make_mut(&mut self.items);
+
+        items.retain(|envelope| {
+            envelope
+                .metadata
+                .as_ref()
+                .is_none_or(|metadata| !metadata.compaction_output)
+        });
 
         // all function/tool calls must have a corresponding output
         normalize::ensure_call_outputs_present(items, self.restored_through_sequence);

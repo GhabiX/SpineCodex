@@ -24,6 +24,8 @@ mod seekable_reader;
 pub(crate) mod session_index;
 mod sqlite_metrics;
 pub mod state_db;
+#[cfg(unix)]
+mod torn_tail;
 mod writer_lock;
 
 pub use codex_history::CompactedItem;
@@ -97,6 +99,7 @@ pub use compression::existing_rollout_path;
 pub use compression::open_rollout_line_reader;
 pub use compression::plain_rollout_path;
 pub use compression::spawn_rollout_compression_worker;
+pub use compression::split_utf8_json_prefix_len;
 pub use seekable_reader::open_rollout_seekable_reader;
 pub use seekable_reader::read_rollout_prefix;
 pub use seekable_reader::rollout_contains_prefix;
