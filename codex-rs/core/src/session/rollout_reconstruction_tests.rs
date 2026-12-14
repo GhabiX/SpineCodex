@@ -340,6 +340,46 @@ fn compaction_with_empty_history() -> RolloutItem {
     }))
 }
 
+#[tokio::test]
+async fn spine_fork_rejections_follow_the_frozen_prefix() -> anyhow::Result<()> {
+    let (session, turn) = make_session_and_context().await;
+    let rejection = |id: &str| {
+        serde_json::from_value::<RolloutItem>(json!({
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": id,
+                "error": {"message": "Invalid recording", "rejected_audio_file_ids": [id]}
+            }
+        }))
+        .expect("legacy audio rejection")
+    };
+    // The rejection predates a legacy checkpoint with no resume metadata.
+    let prefix = [rejection("parent"), compaction_with_empty_history()];
+    let mut live = prefix.to_vec();
+    live.push(rejection("later"));
+    session
+        .record_initial_history(resumed_history(live))
+        .await?;
+    let rejected = session.clone_history().await.rejected_audio_file_ids();
+    assert!(rejected.contains("later"));
+    let fork = session.checkpoint_spine_fork_context(&prefix, &[]).await;
+    // A paginated reload can see just the child checkpoint. A subsequent
+    // fork must combine those inherited facts with its own transformed items.
+    let child = &fork[prefix.len()..];
+    let nested = session
+        .checkpoint_spine_fork_context(child, &[rejection("child")])
+        .await;
+    let restored = session
+        .reconstruct_history_from_rollout(&turn, &nested[child.len()..])
+        .await;
+    assert_eq!(
+        restored.rejected_audio_file_ids,
+        std::collections::BTreeSet::from(["child".to_string(), "parent".to_string()])
+    );
+    Ok(())
+}
+
 fn rollout_context(turn_context: &TurnContext, model: &str) -> TurnContextItem {
     TurnContextItem {
         turn_id: Some(turn_context.sub_id.clone()),

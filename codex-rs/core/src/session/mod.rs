@@ -5535,7 +5535,7 @@ impl Session {
         } else if let Some(checkpoint) = spine_audio {
             self.lock_spine_coordinator()
                 .as_mut()
-                .expect("prepared edits require an enabled Spine coordinator")
+                .ok_or_else(|| anyhow::anyhow!("audio checkpoint requires a Spine coordinator"))?
                 .install_audio_edits(checkpoint);
             state.install_spine_model_context(items.clone());
         }
