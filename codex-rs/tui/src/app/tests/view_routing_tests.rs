@@ -1374,12 +1374,7 @@ async fn failed_spine_feedback_reopens_once_in_its_retained_view() -> Result<()>
     );
 
     let store = Arc::clone(&app.threads.parked_stores[&original].store);
-    let session = store.lock().await.session.clone().expect("parked session");
-    let prepared = LoadedRoot {
-        store,
-        session,
-        runtime: Default::default(),
-    };
+    let prepared = LoadedRoot::from_parked_store(store).await;
     app.app_server_backend_id = Some(original.backend_id);
     Box::pin(app.activate_loaded_root(&mut tui, &mut server, original, prepared)).await;
     assert_eq!(app.thread_views.current_key(), Some(original));

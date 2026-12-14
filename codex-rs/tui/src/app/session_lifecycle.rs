@@ -1199,6 +1199,7 @@ impl App {
                 .and_then(|view| view.parked.as_mut())
         {
             root.navigation = std::mem::take(&mut self.threads.agent_navigation);
+            root.spine_tree = self.spine_tree_views.remove(&key.thread_id);
             let in_flight = self.spine_feedback_in_flight.remove(&key.thread_id);
             root.spine_feedback = self
                 .spine_feedback_latest_generation

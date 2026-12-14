@@ -10,6 +10,7 @@ use super::thread_events::ThreadEventStore;
 use super::*;
 use crate::app_server_session::source_agent_path;
 use crate::backend_id::ThreadKey;
+use crate::history_cell::SpineTreeViewState;
 use crate::status::StatusAccountDisplay;
 use codex_app_server_protocol::ThreadStatus;
 use codex_config::types::ResumeCwdMode;
@@ -20,6 +21,7 @@ pub(super) struct RootContext {
     feedback_audience: FeedbackAudience,
     pub(super) navigation: AgentNavigationState,
     pub(super) spine_feedback: Option<ParkedSpineFeedback>,
+    pub(super) spine_tree: Option<SpineTreeViewState>,
 }
 
 #[derive(Clone, Copy)]
@@ -29,9 +31,21 @@ pub(super) struct ParkedSpineFeedback {
 }
 
 pub(super) struct LoadedRoot {
-    pub(super) store: Arc<Mutex<ThreadEventStore>>,
-    pub(super) session: ThreadSessionState,
-    pub(super) runtime: RuntimeOverrides,
+    store: Arc<Mutex<ThreadEventStore>>,
+    session: ThreadSessionState,
+    runtime: RuntimeOverrides,
+}
+
+#[cfg(test)]
+impl LoadedRoot {
+    pub(super) async fn from_parked_store(store: Arc<Mutex<ThreadEventStore>>) -> Self {
+        let session = store.lock().await.session.clone().expect("parked session");
+        Self {
+            store,
+            session,
+            runtime: Default::default(),
+        }
+    }
 }
 
 impl BackendSettings {
@@ -147,6 +161,7 @@ impl App {
             feedback_audience: self.feedback_audience,
             navigation: AgentNavigationState::default(),
             spine_feedback: None,
+            spine_tree: None,
         });
         if let Some(view) = self.thread_views.get_mut(key) {
             view.parked = root;
@@ -392,6 +407,11 @@ impl App {
             self.model_catalog = view.chat_widget.model_catalog();
         }
         self.feedback_audience = root.feedback_audience;
+        if let Some(mut tree) = root.spine_tree {
+            // Switching detached the child streams that could finish this handoff.
+            tree.set_pending_handoff_activity_pending(false);
+            self.spine_tree_views.insert(id, tree);
+        }
         if let Some(feedback) = root.spine_feedback {
             self.spine_feedback_latest_generation
                 .insert(id, feedback.generation);

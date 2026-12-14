@@ -6,6 +6,7 @@ use super::thread_views::ThreadView;
 use super::view_history::HistoryOutput;
 use super::*;
 use crate::backend_id::ThreadKey;
+use crate::history_cell::SpineTreeViewState;
 
 impl App {
     pub(super) fn local_thread_event_store(
@@ -84,9 +85,34 @@ impl App {
         let Some(view) = self.thread_views.get_mut(key) else {
             return;
         };
+        if let Some(root) = &mut view.parked
+            && let ServerNotification::SpineTreeUpdated(snapshot) = notification
+        {
+            root.spine_tree
+                .get_or_insert_with(|| {
+                    SpineTreeViewState::new(view.chat_widget.config_ref().animations)
+                })
+                .apply_tree_update_awaiting_terminal_activity(snapshot);
+            return;
+        }
         if let ServerNotification::TurnCompleted(event) = &notification {
             view.recap
                 .note_turn_finished(&event.turn.status, Instant::now());
+            if let Some(tree) = view
+                .parked
+                .as_mut()
+                .and_then(|root| root.spine_tree.as_mut())
+            {
+                match event.turn.status {
+                    TurnStatus::Completed => {
+                        tree.clear_completed_spawn_overlays(&event.turn.id);
+                    }
+                    TurnStatus::Interrupted | TurnStatus::Failed => {
+                        tree.clear_incomplete_spawn_overlays(Some(&event.turn.id));
+                    }
+                    TurnStatus::InProgress => {}
+                }
+            }
         }
         if view.chat_widget.apply_parked_notification(notification) {
             self.note_thread_stream_gap(key);
