@@ -5428,7 +5428,7 @@ async fn resume_thread_subagent_restores_stored_metadata() {
         after_resume.read_thread_with_history,
         before_resume.read_thread_with_history
     );
-    assert!(after_resume.load_history > before_resume.load_history);
+    assert_eq!(after_resume.load_history, before_resume.load_history + 1);
     assert_eq!(resumed_thread_id, child_thread_id);
 
     let resumed_thread = harness
