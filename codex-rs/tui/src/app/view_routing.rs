@@ -296,9 +296,20 @@ impl ThreadView {
         let new_tree = || SpineTreeViewState::new(self.chat_widget.config_ref().animations);
         match projection {
             SpineProjectionEvent::TreeUpdated(snapshot) => {
-                root.spine_tree
-                    .get_or_insert_with(new_tree)
-                    .apply_tree_update_awaiting_terminal_activity(snapshot);
+                let tree = root.spine_tree.get_or_insert_with(new_tree);
+                tree.apply_tree_update_awaiting_terminal_activity(snapshot);
+                // A later snapshot can replace the handoff before turn completion.
+                // Retire only the children in the accepted snapshot.
+                if let Some(current) = tree.snapshot()
+                    && !current.settled_spawn_thread_ids.is_empty()
+                {
+                    let children = current
+                        .settled_spawn_thread_ids
+                        .iter()
+                        .filter_map(|id| ThreadId::from_string(id).ok())
+                        .collect::<Vec<_>>();
+                    root.navigation.retire_spawn_subtrees(&children);
+                }
             }
             SpineProjectionEvent::SpawnProgressUpdated(progress)
                 if self.chat_widget.is_agent_turn_running()
