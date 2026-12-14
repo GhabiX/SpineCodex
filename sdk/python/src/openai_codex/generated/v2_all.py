@@ -5444,15 +5444,6 @@ class SpendControlUnit(Enum):
     usd = "usd"
 
 
-class StartupGatewayOAuthChangedNotification(BaseModel):
-    model_config = ConfigDict(
-        populate_by_name=True,
-    )
-    auth_url: Annotated[str, Field(alias="authUrl")]
-    status: GatewayOAuthStatus
-    target: GatewayOAuthTarget
-
-
 class SpineFeedbackScreenshot(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -5509,6 +5500,15 @@ class SpineTreeNodeStatus(Enum):
     opened = "opened"
     closed = "closed"
     compacted = "compacted"
+
+
+class StartupGatewayOAuthChangedNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    auth_url: Annotated[str, Field(alias="authUrl")]
+    status: GatewayOAuthStatus
+    target: GatewayOAuthTarget
 
 
 class StrictReviewRequiredNotification(BaseModel):
