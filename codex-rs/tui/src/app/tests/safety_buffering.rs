@@ -805,7 +805,8 @@ async fn command_center_restores_the_latest_spine_tree_to_its_root() -> Result<(
         };
         let child = ThreadId::new();
         let progress = spawn_progress(first, "turn", child);
-        let mut settled = tree(2, "Updated task");
+        let mut settled = tree(2, "Settled task");
+        settled.settled_spawn_thread_ids.push(child.to_string());
         settled
             .settled_spawn_call_ids
             .push(progress.call_id.clone());
@@ -836,7 +837,9 @@ async fn command_center_restores_the_latest_spine_tree_to_its_root() -> Result<(
         app.observe_parked_root_event(BackendId::new(), &notify(foreign))
             .await;
         let expected = if update_while_away {
-            for snapshot in [settled, tree(1, "Stale task")] {
+            let mut latest = tree(3, "Updated task");
+            latest.settled_spawn_thread_ids = settled.settled_spawn_thread_ids.clone();
+            for snapshot in [settled, latest, tree(1, "Stale task")] {
                 let update = ServerNotification::SpineTreeUpdated(snapshot);
                 app.handle_app_server_event(&server, notify(update)).await;
             }
