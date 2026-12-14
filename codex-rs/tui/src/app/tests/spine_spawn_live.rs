@@ -116,7 +116,7 @@ fn tree_snapshot(thread_id: ThreadId, turn_id: &str) -> SpineTreeUpdatedNotifica
     }
 }
 
-fn spawn_progress(
+pub(super) fn spawn_progress(
     parent_thread_id: ThreadId,
     turn_id: &str,
     child_thread_id: ThreadId,
@@ -196,7 +196,7 @@ fn projection_event_summary(event: &AppEvent) -> Option<String> {
     Some(format!("app epoch={epoch} {detail}"))
 }
 
-fn active_transcript(app: &App) -> String {
+pub(super) fn active_transcript(app: &App) -> String {
     app.chat_widget
         .active_cell_transcript_lines(/*width*/ 120)
         .unwrap_or_default()

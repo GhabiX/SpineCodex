@@ -5,7 +5,7 @@ use codex_app_server_protocol::SpineTreeNodeStatus;
 use codex_app_server_protocol::SpineTreeSnapshot;
 use pretty_assertions::assert_eq;
 
-fn tree_snapshot(turn_id: &str, snapshot_seq: u64, summary: &str) -> SpineTreeSnapshot {
+pub(super) fn tree_snapshot(turn_id: &str, snapshot_seq: u64, summary: &str) -> SpineTreeSnapshot {
     SpineTreeSnapshot {
         turn_id: turn_id.to_string(),
         snapshot_seq,
@@ -161,7 +161,7 @@ async fn cold_resume_spine_off_keeps_native_history_without_tree() -> Result<()>
     replay_cold_tree(/*spine_enabled*/ false, /*reverted*/ false).await
 }
 
-fn tree_cells(app: &App) -> Vec<&dyn HistoryCell> {
+pub(super) fn tree_cells(app: &App) -> Vec<&dyn HistoryCell> {
     app.transcript_cells
         .iter()
         .filter(|cell| cell.as_any().is::<history_cell::SpineTreeUpdateCell>())
