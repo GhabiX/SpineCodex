@@ -5,6 +5,8 @@ use codex_core::compact::SUMMARIZATION_PROMPT;
 use codex_core::compact::SUMMARY_PREFIX;
 use codex_core::config::Config;
 use codex_features::Feature;
+use codex_history::CodexHarnessMetadata;
+use codex_history::ResponseItemEnvelope;
 use codex_history::RolloutItem;
 use codex_login::CodexAuth;
 use codex_model_provider_info::ModelProviderInfo;
@@ -1504,6 +1506,101 @@ async fn failed_compaction_preserves_history_after_restart() -> Result<()> {
             .collect::<Vec<_>>();
         assert_eq!(retained_items, original_items);
     }
+    Ok(())
+}
+
+#[test_case::test_case(None; "reasoning only")]
+#[test_case::test_case(Some("commentary"); "commentary only")]
+#[test_case::test_case(Some("partial_answer"); "partial answer only")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recompact_after_restart_requires_a_fresh_summary(phase: Option<&str>) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    const REJECTED_SUMMARY: &str = "SUMMARY_FROM_INTERRUPTED_COMPACTION";
+    const PROGRESS: &str = "STILL_WORKING_ON_THE_SUMMARY";
+    let unfinished = match phase {
+        Some(phase) => {
+            let mut event = ev_assistant_message("progress", PROGRESS);
+            event["item"]["phase"] = json!(phase);
+            event
+        }
+        None => ev_reasoning_item("reasoning-only", &["Summarizing"], &[]),
+    };
+    let server = start_mock_server().await;
+    let requests = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_assistant_message("original", FIRST_REPLY),
+                ev_completed("original-response"),
+            ]),
+            sse(vec![unfinished, ev_completed("summaryless-response")]),
+            sse(vec![ev_completed("follow-up-response")]),
+        ],
+    )
+    .await;
+    let model_provider = non_openai_model_provider(&server);
+    let mut builder = test_codex().with_config(move |config| {
+        config.model_provider = model_provider;
+        set_test_compact_prompt(config);
+    });
+    let test = builder.build_with_auto_env(&server).await?;
+    test.submit_text_turn("original conversation").await?;
+    let rollout_path = test.codex.rollout_path().expect("rollout path");
+    test.codex.shutdown_and_wait().await?;
+
+    // Recover a rollout that ended after writing compaction output and before its checkpoint.
+    let output = ev_assistant_message("interrupted-summary", REJECTED_SUMMARY);
+    codex_rollout::append_rollout_item_to_path(
+        &rollout_path,
+        &RolloutItem::ResponseItem(ResponseItemEnvelope {
+            item: serde_json::from_value(output["item"].clone())?,
+            metadata: Some(CodexHarnessMetadata {
+                compaction_output: true,
+                ..Default::default()
+            }),
+        }),
+    )
+    .await?;
+    let model_provider = test.config.model_provider.clone();
+    let resumed = builder
+        .with_config(move |config| {
+            config.model_provider = model_provider;
+            set_test_compact_prompt(config);
+        })
+        .resume(&server, Arc::clone(&test.home), rollout_path)
+        .await?;
+
+    resumed.codex.submit(Op::Compact).await?;
+    let mut saw_error = false;
+    wait_for_event(&resumed.codex, |event| {
+        saw_error |= matches!(event, EventMsg::Error(_));
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    resumed.submit_text_turn("follow-up after compact").await?;
+
+    let requests = requests.requests();
+    assert_eq!(requests.len(), 3);
+    for (phase, request) in [("compaction", &requests[1]), ("follow-up", &requests[2])] {
+        let input = request.body_json()["input"].to_string();
+        assert!(
+            !input.contains(REJECTED_SUMMARY),
+            "{phase} revived the interrupted compaction summary"
+        );
+        assert!(
+            !input.contains(PROGRESS),
+            "{phase} used progress text as the new summary"
+        );
+        assert!(
+            input.contains(FIRST_REPLY),
+            "{phase} lost the original assistant reply"
+        );
+    }
+    assert!(
+        saw_error,
+        "compaction without a summary must report an error"
+    );
     Ok(())
 }
 

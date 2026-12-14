@@ -1301,6 +1301,62 @@ async fn for_prompt_annotated_preserves_metadata_while_normalizing_item() {
     assert_ne!(normalized[0].item, envelope.item);
 }
 
+#[tokio::test]
+async fn for_prompt_annotated_excludes_uncommitted_compaction_output() {
+    let checkpoint =
+        crate::compact::build_compacted_history(Vec::new(), &[], "committed compaction summary");
+    let genuine = assistant_msg("committed conversation detail");
+    let provisional = assistant_msg("uncommitted compaction summary");
+    let next_input = user_msg("continue");
+    let mut history = ContextManager::default();
+    history.replace_annotated(checkpoint.clone());
+    for (sequence, item, compaction_output) in [
+        (5, &genuine, false),
+        (6, &provisional, true),
+        (7, &next_input, false),
+    ] {
+        let line = json!({
+            "timestamp": "2026-12-13T15:12:10Z",
+            "type": "response_item",
+            "payload": item,
+            "metadata": {
+                "history_sequence": sequence,
+                "compaction_output": compaction_output,
+            },
+        });
+        let codex_history::RolloutItem::ResponseItem(envelope) =
+            codex_rollout::parse_rollout_line(&line.to_string())
+                .unwrap()
+                .item
+        else {
+            panic!("expected a response item");
+        };
+        history.replay_annotated_item(&envelope, TruncationPolicy::Tokens(10_000));
+    }
+    let canonical = history.annotated_items().to_vec();
+    assert_eq!(canonical[2].item, provisional);
+    assert_eq!(history.input_sequence(), 7);
+
+    let prompt = history
+        .clone()
+        .for_prompt_annotated(&[InputModality::Text], &InlineAttachmentStore)
+        .await;
+
+    assert_eq!(
+        prompt,
+        vec![
+            canonical[0].clone(),
+            canonical[1].clone(),
+            canonical[3].clone(),
+        ],
+    );
+    assert_eq!(prompt[0].item, checkpoint[0].item);
+    assert_eq!(prompt[1].item, genuine);
+    assert_eq!(prompt[2].item, next_input);
+    assert_eq!(history.annotated_items(), canonical);
+    assert_eq!(history.input_sequence(), 7);
+}
+
 #[test]
 fn drop_last_n_user_turns_treats_inter_agent_assistant_messages_as_instruction_turns() {
     let first_turn = user_input_text_msg("first");
