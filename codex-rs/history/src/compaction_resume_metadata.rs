@@ -24,6 +24,10 @@ pub struct CompactionResumeMetadata {
     /// Immutable file references rejected before this checkpoint.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub rejected_audio_file_ids: Arc<BTreeSet<String>>,
+    /// Presence marks an audio-only checkpoint that preserves the Spine epoch,
+    /// even when there are no source edits. Ordinary compactions omit this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spine_audio_edits: Option<Vec<SpineAudioEdit>>,
     /// Environment limit for the producing thread if the companion settings record is lost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn_environment_grant: Option<SpawnEnvironmentGrant>,
@@ -41,6 +45,15 @@ pub struct CompactionResumeMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_attribution: Option<TurnAttribution>,
     pub previous_turn_settings: Option<PreviousTurnSettings>,
+}
+
+/// A single changed model input, identified independently of projected frames.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SpineAudioEdit {
+    /// Position in the canonical source ledger of the current epoch.
+    pub source_index: usize,
+    /// Position in replacement_history, or None if the item was removed.
+    pub replacement_index: Option<usize>,
 }
 
 /// A fork can contain checkpoints belonging to another thread.

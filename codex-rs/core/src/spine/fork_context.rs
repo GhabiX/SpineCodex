@@ -84,6 +84,7 @@ impl Session {
                 turn_attribution: reconstruction.turn_attribution,
                 previous_turn_settings: reconstruction.previous_turn_settings,
                 rejected_audio_file_ids: reconstruction.rejected_audio_file_ids.into(),
+                spine_audio_edits: None,
                 next_item_ordinal: Some(codex_history::next_model_id_ordinals(prefix).0),
                 spawn_environment_grant: None,
                 dynamic_tools: None,

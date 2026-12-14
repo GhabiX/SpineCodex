@@ -6788,6 +6788,7 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
         }),
         next_item_ordinal: None,
         rejected_audio_file_ids: Default::default(),
+        spine_audio_edits: None,
         dynamic_tools: Some(Box::new(DynamicToolsSnapshot {
             thread_id: session.thread_id(),
             tools: Vec::new(),

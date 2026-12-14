@@ -666,6 +666,7 @@ impl Session {
         CompactionResumeMetadata {
             next_item_ordinal: None,
             rejected_audio_file_ids: state.history.rejected_audio_file_ids(),
+            spine_audio_edits: None,
             spawn_environment_grant: state
                 .session_configuration
                 .original_config_do_not_use
