@@ -3,7 +3,7 @@ source: tui/src/update_prompt.rs
 expression: rendered
 ---
 
-  Update available · 0.4.0
+  Update available · 0.6.0
   → 9.9.9
   Release notes:
   https://github.com/Ghabi
