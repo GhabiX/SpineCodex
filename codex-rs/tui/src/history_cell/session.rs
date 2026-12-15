@@ -42,12 +42,11 @@ pub(crate) fn with_border_with_inner_width(
 }
 
 /// Brand title shared by the session header and the status card; each owns its own indentation.
-pub(crate) fn codex_title(version: &str) -> Vec<Span<'static>> {
-    vec![
-        ">_ ".fg(accent_color()),
-        "OpenAI Codex".bold(),
-        format!(" (v{version})").dim(),
-    ]
+pub(crate) fn codex_title(brand: ProductBrand, version: &str) -> Vec<Span<'static>> {
+    let mut title = vec![">_ ".fg(accent_color())];
+    title.extend(brand.title_spans());
+    title.push(format!(" (v{version})").dim());
+    title
 }
 
 #[derive(Debug)]
@@ -394,9 +393,8 @@ impl SessionHeaderHistoryCell {
 impl HistoryCell for SessionHeaderHistoryCell {
     fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
         let width = usize::from(width);
-        let mut title = vec!["  ".into(), ">_ ".fg(accent_color())];
-        title.extend(self.brand.title_spans());
-        title.push(format!(" (v{})", self.version).dim());
+        let mut title = vec!["  ".into()];
+        title.extend(codex_title(self.brand, self.version));
         let mut lines = vec![
             Line::default(),
             Line::from(title),
