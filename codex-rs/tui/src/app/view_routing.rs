@@ -5,7 +5,9 @@
 use super::thread_views::ThreadView;
 use super::view_history::HistoryOutput;
 use super::*;
+use crate::app_event::SpineProjectionEvent;
 use crate::backend_id::ThreadKey;
+use crate::history_cell::SpineTreeViewState;
 
 impl App {
     pub(super) fn local_thread_event_store(
@@ -49,7 +51,7 @@ impl App {
                 view.chat_widget.handle_history_entry_response(response);
             }
             ThreadBufferedEvent::FeedbackSubmission(feedback) => {
-                view.handle_feedback_thread_event(feedback);
+                self.handle_feedback_thread_event_in_view(Some(key), feedback);
             }
             // Interactive requests are materialized on activation.
             ThreadBufferedEvent::Request(_) => {}
@@ -84,6 +86,13 @@ impl App {
         let Some(view) = self.thread_views.get_mut(key) else {
             return;
         };
+        if view.parked.is_some()
+            && let Some(AppEvent::ApplySpineProjection { event, .. }) = self
+                .app_event_tx
+                .spine_projection_for_notification(key.thread_id, &notification)
+        {
+            view.apply_parked_spine_projection(key.thread_id, event);
+        }
         if let ServerNotification::TurnCompleted(event) = &notification {
             view.recap
                 .note_turn_finished(&event.turn.status, Instant::now());
@@ -178,6 +187,33 @@ impl App {
         {
             return None;
         }
+        if let AppEvent::ApplySpineProjection {
+            epoch,
+            event: projection,
+        } = *event
+        {
+            if projection.thread_id() != Some(key.thread_id)
+                || epoch
+                    != self
+                        .app_event_tx
+                        .current_spine_projection_epoch(key.thread_id)
+            {
+                return None;
+            }
+            let view = self.thread_views.get_mut(key)?;
+            if let Some(parked) = self.threads.parked_stores.get(&key) {
+                if view.receives_from(&parked.store) {
+                    view.apply_parked_spine_projection(key.thread_id, projection);
+                }
+                return None;
+            }
+            let channel = self.threads.thread_event_channels.get(&key.thread_id)?;
+            return (key.backend_id == server.backend_id() && view.receives_from(&channel.store))
+                .then_some(AppEvent::ApplySpineProjection {
+                    epoch,
+                    event: projection,
+                });
+        }
         if let AppEvent::InsertHistoryCell(cell) = &mut *event {
             if key.backend_id == server.backend_id() {
                 self.prepare_collab_history(server, cell.as_mut());
@@ -197,8 +233,6 @@ impl App {
         Some(self.chat_widget.event_sender().scope_event(event))
     }
 
-    /// Replay just the interactive requests still awaiting a reply. Pending requests
-    /// continue to be surfaced by normal foreground routing while their owner is parked.
     pub(super) async fn resume_thread_view_events(&mut self) {
         let Some(id) = self.active_thread_id() else {
             return;
@@ -209,19 +243,23 @@ impl App {
                 .push_back(AppEvent::ResumeQueuedInput(hold));
         }
         if let Some(channel) = self.threads.thread_event_channels.get(&id) {
-            let requests = {
-                let store = channel.store.lock().await;
-                if store.side_parent_pending_status().is_some() {
+            let (requests, feedback_failure) = {
+                let mut store = channel.store.lock().await;
+                let requests = if store.side_parent_pending_status().is_some() {
                     store.pending_replay_requests()
                 } else {
                     Vec::new()
-                }
+                };
+                (requests, store.take_spine_feedback_failure())
             };
             for request in requests {
                 self.handle_thread_event_now_recovering_file_changes(ThreadBufferedEvent::Request(
                     Box::new(request),
                 ))
                 .await;
+            }
+            if let Some(event) = feedback_failure {
+                self.handle_feedback_thread_event(event);
             }
         }
         if !self.rate_limit_refresh_state.has_pending_recovery()
@@ -247,6 +285,61 @@ impl AppEvent {
 }
 
 impl ThreadView {
+    fn apply_parked_spine_projection(
+        &mut self,
+        parent: ThreadId,
+        projection: SpineProjectionEvent,
+    ) {
+        let Some(root) = self.parked.as_mut() else {
+            return;
+        };
+        let new_tree = || SpineTreeViewState::new(self.chat_widget.config_ref().animations);
+        match projection {
+            SpineProjectionEvent::TreeUpdated(snapshot) => {
+                let tree = root.spine_tree.get_or_insert_with(new_tree);
+                tree.apply_tree_update_awaiting_terminal_activity(snapshot);
+                // A later snapshot can replace the handoff before turn completion.
+                // Retire only the children in the accepted snapshot.
+                if let Some(current) = tree.snapshot()
+                    && !current.settled_spawn_thread_ids.is_empty()
+                {
+                    let children = current
+                        .settled_spawn_thread_ids
+                        .iter()
+                        .filter_map(|id| ThreadId::from_string(id).ok())
+                        .collect::<Vec<_>>();
+                    root.navigation.retire_spawn_subtrees(&children);
+                }
+            }
+            SpineProjectionEvent::SpawnProgressUpdated(progress)
+                if self.chat_widget.is_agent_turn_running()
+                    && self.chat_widget.last_turn_id() == Some(&progress.turn_id) =>
+            {
+                root.navigation.admit_spine_spawn(parent, &progress);
+                root.spine_tree
+                    .get_or_insert_with(new_tree)
+                    .apply_spawn_progress(progress);
+            }
+            SpineProjectionEvent::ClearCompletedTurnOverlays { turn_id, .. } => {
+                if let Some(tree) = &mut root.spine_tree {
+                    let children = tree.incomplete_spawn_root_thread_ids(Some(&turn_id));
+                    tree.clear_completed_spawn_overlays(&turn_id);
+                    root.navigation.retire_spawn_subtrees(&children);
+                }
+            }
+            SpineProjectionEvent::ClearIncompleteOverlays { turn_id, .. } => {
+                if let Some(tree) = &mut root.spine_tree {
+                    let children = tree.incomplete_spawn_root_thread_ids(turn_id.as_deref());
+                    tree.clear_incomplete_spawn_overlays(turn_id.as_deref());
+                    root.navigation.retire_spawn_subtrees(&children);
+                }
+            }
+            SpineProjectionEvent::Invalidate { .. } => root.spine_tree = None,
+            SpineProjectionEvent::SpawnProgressUpdated(_)
+            | SpineProjectionEvent::ViewChanged { .. } => {}
+        }
+    }
+
     fn apply_background_event(&mut self, tui: &tui::Tui, event: AppEvent) {
         let mut output = HistoryOutput::for_view(tui, self);
         match event {

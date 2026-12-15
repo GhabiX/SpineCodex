@@ -25,6 +25,7 @@ use crate::multi_agents::format_agent_picker_item_name;
 use crate::multi_agents::next_agent_shortcut;
 use crate::multi_agents::previous_agent_shortcut;
 use codex_app_server_protocol::ServerNotification;
+use codex_app_server_protocol::SpineSpawnProgressUpdatedNotification;
 use codex_protocol::ThreadId;
 use ratatui::text::Span;
 use std::collections::HashMap;
@@ -164,6 +165,19 @@ impl AgentNavigationState {
             return;
         }
         self.parent_owned_threads.insert(thread_id);
+    }
+
+    pub(super) fn admit_spine_spawn(
+        &mut self,
+        parent: ThreadId,
+        progress: &SpineSpawnProgressUpdatedNotification,
+    ) {
+        for task in &progress.tasks {
+            if let Ok(child) = ThreadId::from_string(&task.thread_id) {
+                self.record_parent(child, parent);
+                self.mark_parent_owned(child);
+            }
+        }
     }
 
     pub(crate) fn record_parent(&mut self, thread_id: ThreadId, parent_thread_id: ThreadId) {

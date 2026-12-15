@@ -20,6 +20,47 @@ use codex_utils_path_uri::PathUri;
 // Leave time for side-thread cleanup and unsubscribe inside the two-second exit budget.
 const REALTIME_STOP_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 1);
 
+impl AppEventSender {
+    pub(super) fn spine_projection_for_notification(
+        &self,
+        thread_id: ThreadId,
+        notification: &ServerNotification,
+    ) -> Option<AppEvent> {
+        let event = match notification {
+            ServerNotification::SpineTreeUpdated(snapshot) => AppEvent::UpsertSpineTreeCell {
+                snapshot: snapshot.clone(),
+            },
+            ServerNotification::SpineSpawnProgressUpdated(progress) => {
+                AppEvent::UpsertSpineSpawnProgressCell {
+                    notification: progress.clone(),
+                }
+            }
+            ServerNotification::ThreadReverted(_) => {
+                AppEvent::InvalidateSpineTreeView { thread_id }
+            }
+            ServerNotification::TurnCompleted(event) => match event.turn.status {
+                TurnStatus::Completed => AppEvent::ClearCompletedTurnSpineOverlays {
+                    parent_thread_id: thread_id,
+                    turn_id: event.turn.id.clone(),
+                },
+                TurnStatus::Interrupted | TurnStatus::Failed => {
+                    AppEvent::ClearIncompleteSpineOverlays {
+                        parent_thread_id: thread_id,
+                        turn_id: Some(event.turn.id.clone()),
+                    }
+                }
+                TurnStatus::InProgress => return None,
+            },
+            ServerNotification::ThreadClosed(_) => AppEvent::ClearIncompleteSpineOverlays {
+                parent_thread_id: thread_id,
+                turn_id: None,
+            },
+            _ => return None,
+        };
+        Some(self.stamp_spine_projection(event))
+    }
+}
+
 impl App {
     pub(super) fn conversation_backend_id(
         &self,
@@ -1449,7 +1490,7 @@ impl App {
         } else if turn_stopped {
             self.threads.agent_navigation.mark_stopped(thread_id);
         }
-        self.route_spine_projection_notification(thread_id, &spine_notification)
+        self.route_spine_projection_notification(thread_id, &store, &spine_notification)
             .await;
         self.route_spine_activity(thread_id, &spine_notification, activity_status)
             .await;
@@ -1517,62 +1558,34 @@ impl App {
     async fn route_spine_projection_notification(
         &mut self,
         thread_id: ThreadId,
+        store: &Arc<Mutex<ThreadEventStore>>,
         notification: &ServerNotification,
     ) {
-        let event = match notification {
-            ServerNotification::SpineTreeUpdated(snapshot) => Some(AppEvent::UpsertSpineTreeCell {
-                snapshot: snapshot.clone(),
-            }),
-            ServerNotification::SpineSpawnProgressUpdated(notification) => {
-                if self.active_turn_id_for_thread(thread_id).await.as_deref()
-                    != Some(notification.turn_id.as_str())
-                {
-                    return;
-                }
-                // Admit child events as soon as their current parent turn announces ownership,
-                // even while the UI projection event is still queued.
-                for task in &notification.tasks {
-                    if let Ok(child_thread_id) = ThreadId::from_string(&task.thread_id) {
-                        self.agent_navigation
-                            .record_parent(child_thread_id, thread_id);
-                        self.agent_navigation.mark_parent_owned(child_thread_id);
-                    }
-                }
-                Some(AppEvent::UpsertSpineSpawnProgressCell {
-                    notification: notification.clone(),
-                })
+        if let ServerNotification::SpineSpawnProgressUpdated(progress) = notification {
+            if store.lock().await.active_turn_id() != Some(progress.turn_id.as_str()) {
+                return;
             }
-            ServerNotification::ThreadReverted(_) => {
-                Some(AppEvent::InvalidateSpineTreeView { thread_id })
-            }
-            ServerNotification::TurnCompleted(notification)
-                if notification.turn.status == TurnStatus::Completed =>
-            {
-                Some(AppEvent::ClearCompletedTurnSpineOverlays {
-                    parent_thread_id: thread_id,
-                    turn_id: notification.turn.id.clone(),
-                })
-            }
-            ServerNotification::TurnCompleted(notification)
-                if matches!(
-                    notification.turn.status,
-                    TurnStatus::Interrupted | TurnStatus::Failed
-                ) =>
-            {
-                Some(AppEvent::ClearIncompleteSpineOverlays {
-                    parent_thread_id: thread_id,
-                    turn_id: Some(notification.turn.id.clone()),
-                })
-            }
-            ServerNotification::ThreadClosed(_) => Some(AppEvent::ClearIncompleteSpineOverlays {
-                parent_thread_id: thread_id,
-                turn_id: None,
-            }),
-            _ => None,
-        };
-        if let Some(event) = event {
-            self.app_event_tx.send(event);
+            // Child activity can arrive before the queued progress reaches the UI.
+            self.threads
+                .agent_navigation
+                .admit_spine_spawn(thread_id, progress);
         }
+        let Some(event) = self
+            .app_event_tx
+            .spine_projection_for_notification(thread_id, notification)
+        else {
+            return;
+        };
+        // Navigation can overtake this projection. Keep its original widget address
+        // and use the app's rollback epoch even when the widget has its own mailbox.
+        let sender = self
+            .thread_views
+            .get(self.thread_view_key(thread_id))
+            .filter(|view| {
+                view.receives_from(store) && view.chat_widget.event_sender().routes_to_view()
+            })
+            .map_or(&self.app_event_tx, |view| view.chat_widget.event_sender());
+        sender.send(event);
     }
 
     async fn route_spine_activity(
@@ -1582,6 +1595,7 @@ impl App {
         status: Option<CollabAgentStatus>,
     ) {
         let Some(store) = self
+            .threads
             .thread_event_channels
             .get(&child_thread_id)
             .map(|channel| Arc::clone(&channel.store))
@@ -1648,6 +1662,7 @@ impl App {
         child_thread_id: ThreadId,
     ) -> Option<Vec<ServerNotification>> {
         let store = self
+            .threads
             .thread_event_channels
             .get(&child_thread_id)
             .map(|channel| Arc::clone(&channel.store))?;
@@ -2006,11 +2021,13 @@ impl App {
             self.chat_widget.set_token_info(/*info*/ None);
         }
         let should_buffer_initial_replay = !turns.is_empty();
-        let live_sender = if should_buffer_initial_replay {
+        let live_senders = if should_buffer_initial_replay {
             let replay_sender = self.app_event_tx.for_history_replay(thread_id);
             let live_sender = std::mem::replace(&mut self.app_event_tx, replay_sender.clone());
-            self.chat_widget.set_app_event_sender(replay_sender);
-            Some(live_sender)
+            let widget_sender = self.chat_widget.event_sender().clone();
+            self.chat_widget
+                .set_app_event_sender(widget_sender.with_history_replay_of(&replay_sender));
+            Some((live_sender, widget_sender))
         } else {
             self.app_event_tx.invalidate_history_replay();
             None
@@ -2051,10 +2068,9 @@ impl App {
             self.app_event_tx
                 .send(AppEvent::RestoreBackgroundTerminals(thread_id));
         }
-        if let Some(live_sender) = live_sender {
+        if let Some((live_sender, widget_sender)) = live_senders {
             self.app_event_tx = live_sender;
-            self.chat_widget
-                .set_app_event_sender(self.app_event_tx.clone());
+            self.chat_widget.set_app_event_sender(widget_sender);
         }
         self.restore_realtime_replay_state_after_replay(
             &replayed_final_items,
