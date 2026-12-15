@@ -2,6 +2,76 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
+async fn spine_audio_checkpoint_rechecks_projection_and_late_audio_updates() -> anyhow::Result<()> {
+    let session = make_session_with_config(|config| {
+        config
+            .features
+            .enable(Feature::SpineJit)
+            .expect("enable Spine");
+    })
+    .await?;
+    let turn = session.new_default_turn().await;
+    let step = session
+        .capture_step_context(Arc::clone(&turn), &CancellationToken::new())
+        .await?;
+    let install = async |snapshot: &ContextManager| {
+        crate::compact_audio::install_checkpoint(
+            &session,
+            &step,
+            snapshot,
+            snapshot.annotated_items().to_vec(),
+            BTreeMap::new(),
+        )
+        .await
+    };
+    let before_transition = session.clone_model_context().await;
+    let mut returned = user_message("returned result");
+    session.assign_missing_response_item_id(&mut returned);
+    session
+        .install_spine_model_context(vec![returned.clone().into()])
+        .await;
+    assert!(!install(&before_transition).await?);
+
+    let before_duration = session.clone_model_context().await;
+    session.state.lock().await.history.file_audio_durations = Arc::default();
+    assert!(!install(&before_duration).await?);
+
+    let before_rejection = session.clone_model_context().await;
+    session
+        .state
+        .lock()
+        .await
+        .history
+        .extend_rejected_audio_file_ids(["bad".into()]);
+    assert!(!install(&before_rejection).await?);
+
+    let current = session.clone_model_context().await;
+    let sampling = session
+        .begin_spine_sampling(&[])
+        .await?
+        .expect("Spine sampling");
+    assert!(install(&current).await.is_err());
+    drop(sampling);
+    assert!(install(&current).await?);
+    let history = session.clone_history().await;
+    assert!(history.rejected_audio_file_ids().contains("bad"));
+    assert_eq!(history.raw_items().collect::<Vec<_>>(), [&returned]);
+    assert!(!install(&current).await?);
+    session
+        .record_conversation_items(&turn, turn.model_info(), &[user_message("next")])
+        .await;
+    let history = session.clone_history().await;
+    let sequences = history
+        .annotated_items()
+        .iter()
+        .filter_map(|item| item.metadata.as_ref()?.history_sequence)
+        .collect::<Vec<_>>();
+    assert_eq!(sequences.len(), 2);
+    assert!(sequences[1] > sequences[0]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn failed_checkpoint_keeps_the_previous_history_and_window() {
     let session = make_session_with_config(|config| {
         let _ = config.features.enable(Feature::SpineJit);
@@ -48,7 +118,11 @@ async fn failed_checkpoint_keeps_the_previous_history_and_window() {
         .expect("close writer");
 
     session
-        .start_new_context_window(&step_context, world_state)
+        .start_new_context_window(
+            &step_context,
+            world_state,
+            &codex_rollout_trace::CompactionTraceContext::disabled(),
+        )
         .await
         .expect_err("a closed writer cannot persist a new window");
 
@@ -93,7 +167,10 @@ async fn fork_checkpoint_preserves_transformed_resume_and_retained_metadata() ->
     };
     let expected_metadata = CompactionResumeMetadata {
         next_item_ordinal: Some(0),
+        observation_clock_floor_ms: None,
+        spawn_environment_grant: None,
         rejected_audio_file_ids: Default::default(),
+        spine_audio_edits: None,
         dynamic_tools: None,
         multi_agent_version: session.multi_agent_version(),
         last_started_turn_id: Some("answered-turn".to_string()),
@@ -113,10 +190,13 @@ async fn fork_checkpoint_preserves_transformed_resume_and_retained_metadata() ->
         .retained_context
         .as_mut()
         .expect("retained context checkpoint")
-        .record(&codex_history::RetainedContextEvent::VerifiedAnswer {
-            answer: answer.clone(),
-            acceptance_order: Some(1),
-        }, &session.item_id_generator);
+        .record(
+            &codex_history::RetainedContextEvent::VerifiedAnswer {
+                answer: answer.clone(),
+                acceptance_order: Some(1),
+            },
+            &session.context_ids,
+        );
 
     let history = session
         .checkpoint_spine_fork_context(&[], &transformed)
@@ -162,7 +242,14 @@ async fn fork_checkpoint_keeps_parent_guardian_evidence_local() -> anyhow::Resul
     assert_eq!(checkpoint.guardian_history, None);
     assert_eq!(
         checkpoint.replacement_history,
-        Some(vec![child_item.into()])
+        Some(vec![ResponseItemEnvelope {
+            item: child_item,
+            metadata: Some(CodexHarnessMetadata {
+                history_sequence: Some(1),
+                sampled_through_sequence: Some(0),
+                ..Default::default()
+            }),
+        }])
     );
     assert_eq!(
         session.clone_history().await.guardian_history_checkpoint(),

@@ -48,13 +48,14 @@ async fn audio_checkpoint_orders_realtime_carryover_for_cold_replay() -> anyhow:
         &step,
         &snapshot,
         vec![user_message("kept").into()],
+        BTreeMap::new(),
     ));
     let mut carryover = Box::pin(session.record_realtime_carryover("ended", /*source*/ None));
     assert!(futures::poll!(&mut checkpoint).is_pending());
     assert!(futures::poll!(&mut carryover).is_pending());
     drop(permit);
     let (installed, saved) = tokio::join!(checkpoint, carryover);
-    assert!(installed);
+    assert!(installed?);
     saved?;
 
     let live = session.clone_history().await;
@@ -110,8 +111,10 @@ async fn audio_checkpoint_rejects_concurrent_append_and_preserves_checkpoint_pro
             &step,
             snapshot,
             snapshot.annotated_items()[1..].to_vec(),
+            BTreeMap::new(),
         )
         .await
+        .expect("audio checkpoint")
     };
     assert!(!rewrite(&stale).await);
     let mut stale_durations = current.clone();
