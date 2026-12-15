@@ -7,6 +7,7 @@ expression: "format!(\"  Subagents{picker}\")"
   Select an agent to watch. ⌥← previous, ⌥→ next.
 
 
-› 1. • Audit cache invalidation
+  1. • Audit cache invalidation
+› 2. • Agent (000000000001) (current)  00000000-0000-0000-0000-000000000001
 
   enter select · esc back
