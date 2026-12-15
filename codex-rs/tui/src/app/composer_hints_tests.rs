@@ -29,6 +29,7 @@ async fn usage_notice_preserves_composer_geometry_on_recovery() -> Result<()> {
         (80, 6, true, false, 98),
     ] {
         let (mut app, mut events, _ops) = crate::app::tests::make_test_app_with_channels().await;
+        app.disable_spine_jit()?;
         app.local_settings.tui.show_tooltips = !running;
         app.local_settings.tui.animations = false;
         app.transcript_cells

@@ -78,10 +78,7 @@ pub(crate) fn spine_brand_shimmer_spans(text: &str) -> Vec<Span<'static>> {
 }
 
 pub(crate) fn motion_green_style() -> Style {
-    let color = if supports_color::on_cached(supports_color::Stream::Stdout)
-        .map(|level| level.has_16m)
-        .unwrap_or(false)
-    {
+    let color = if stdout_color_level() == StdoutColorLevel::TrueColor {
         Color::Rgb(MOTION_GREEN_RGB.0, MOTION_GREEN_RGB.1, MOTION_GREEN_RGB.2)
     } else {
         Color::Green

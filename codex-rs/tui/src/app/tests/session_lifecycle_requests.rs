@@ -193,6 +193,7 @@ async fn cloud_enter_recovers_drafts_from_server_receipts() -> Result<()> {
         ("Duplicate", Some(Ok(Duplicate { turn_id: None }))),
     ] {
         let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
+        app.disable_spine_jit()?;
         let id = ThreadId::new();
         app.enqueue_primary_thread_session(
             test_thread_session(id, app.config.cwd.to_path_buf()),

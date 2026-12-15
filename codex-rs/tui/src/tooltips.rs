@@ -427,7 +427,7 @@ mod tests {
         } else if IS_MACOS {
             let tooltip = tooltip.expect("macOS should advertise the desktop app");
             assert_eq!(app_tooltip(), Some(tooltip));
-            insta::assert_snapshot!(tooltip, @"Run `spine-codex app` to open the Desktop app (it installs on macOS if needed).");
+            insta::assert_snapshot!(tooltip, @"Use the **desktop app**. Run `spine-codex app` to open it. It installs automatically if needed.");
         } else if IS_WINDOWS {
             let tooltip = tooltip.expect("Windows should advertise the desktop app");
             assert_eq!(app_tooltip(), Some(tooltip));

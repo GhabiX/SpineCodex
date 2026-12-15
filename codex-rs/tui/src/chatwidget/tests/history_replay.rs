@@ -1737,6 +1737,7 @@ async fn live_reasoning_summary_drops_empty_parts_without_losing_content() {
 #[tokio::test]
 async fn thread_snapshot_replayed_turn_started_marks_task_running() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_feature_enabled(Feature::SpineJit, /*enabled*/ false);
 
     let started_at = chrono::Utc::now().timestamp() - 125;
     chat.handle_server_notification(

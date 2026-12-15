@@ -30,7 +30,7 @@ pub(super) use assert_matches::assert_matches;
 
 fn cache_missing_project_root(chat: &mut ChatWidget) {
     let cwd = test_path_buf("/tmp/project");
-    chat.current_cwd = Some(cwd.clone());
+    chat.current_cwd = AbsolutePathBuf::try_from(cwd.clone()).unwrap().into();
     chat.status_line_project_root_name_cache = Some(CachedProjectRootName {
         cwd,
         root_name: None,

@@ -209,6 +209,7 @@ async fn turn_tip_placements_and_completion_barrier() -> Result<()> {
         (false, 1, 80, 4),
     ] {
         let (mut app, mut events, _ops) = crate::app::tests::make_test_app_with_channels().await;
+        app.disable_spine_jit()?;
         let thread = ThreadId::new();
         attach_thread(&mut app, thread);
         app.local_settings.tui.show_tooltips = true;
@@ -418,6 +419,7 @@ async fn turn_tip_placements_and_completion_barrier() -> Result<()> {
 #[tokio::test]
 async fn working_tip_stays_put_through_mouse_selection() -> Result<()> {
     let (mut app, _events, _ops) = crate::app::tests::make_test_app_with_channels().await;
+    app.disable_spine_jit()?;
     let thread = ThreadId::new();
     attach_thread(&mut app, thread);
     app.local_settings.tui.show_tooltips = true;
