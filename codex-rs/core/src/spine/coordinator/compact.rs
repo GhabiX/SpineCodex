@@ -1,5 +1,7 @@
 //! Prepare compact successors before persistence; install only durable checkpoints.
 use super::*;
+use codex_history::SpineAudioEdit;
+use std::collections::HashMap;
 
 pub(crate) struct PreparedCanonicalCompact {
     runtime: SamplingRuntime,
@@ -9,7 +11,69 @@ pub(crate) struct PreparedCanonicalCompact {
     replacement: Vec<RolloutItem>,
 }
 
+pub(crate) struct PreparedAudioCheckpoint {
+    pub(crate) edits: Vec<SpineAudioEdit>,
+    replacements: BTreeMap<SourceCellId, Option<ResponseItemEnvelope>>,
+}
+
 impl CodexSpineCoordinator {
+    /// An audio eviction edits model input without retiring the active Spine
+    /// branch. Bind the affected rows to canonical sources before persistence:
+    /// projection frames and repeated recordings have no reliable text identity.
+    pub(crate) fn prepare_audio_edits(
+        &self,
+        input: &[ResponseItemEnvelope],
+        changes: &BTreeMap<usize, Option<usize>>,
+        replacement: &[ResponseItemEnvelope],
+    ) -> Result<Option<PreparedAudioCheckpoint>, CoordinatorError> {
+        self.require_healthy()?;
+        if self.replay_seed.is_some() {
+            // Before the first sampling record, the replacement itself seeds replay.
+            return Ok(None);
+        }
+        let mut positions = BTreeMap::new();
+        let context = self.prepare_live_context(Some(&mut positions))?;
+        let snapshot = self.runtime.source_snapshot();
+        // Forked epochs can contain multiple threads with overlapping ordinals.
+        let source_indices = snapshot
+            .cells()
+            .iter()
+            .enumerate()
+            .map(|(index, cell)| (&cell.id, index))
+            .collect::<HashMap<_, _>>();
+        let mut edits = Vec::with_capacity(changes.len());
+        let mut replacements = BTreeMap::new();
+        for (&position, &replacement_index) in changes {
+            let invalid = || {
+                CoordinatorError::Identity(format!(
+                    "invalid audio edit at model position {position}"
+                ))
+            };
+            let id = positions.remove(&position).ok_or_else(invalid)?;
+            let source_index = *source_indices.get(&id).ok_or_else(invalid)?;
+            let row = context.items.get(position).ok_or_else(invalid)?;
+            if input.get(position).is_none_or(|item| item.item != row.item) {
+                return Err(invalid());
+            }
+            let updated = replacement_index
+                .map(|i| replacement.get(i).cloned().ok_or_else(invalid))
+                .transpose()?;
+            replacements.insert(id, updated);
+            edits.push(SpineAudioEdit {
+                source_index,
+                replacement_index,
+            });
+        }
+        Ok(Some(PreparedAudioCheckpoint {
+            edits,
+            replacements,
+        }))
+    }
+
+    pub(crate) fn install_audio_edits(&mut self, prepared: PreparedAudioCheckpoint) {
+        self.audio_edits.extend(prepared.replacements);
+    }
+
     pub(crate) fn prepare_compact(
         &self,
         replacement_items: &[ResponseItemEnvelope],
@@ -69,6 +133,7 @@ impl CodexSpineCoordinator {
         self.runtime = prepared.runtime;
         self.next_boundary = prepared.next_boundary;
         self.source_items = prepared.source_items;
+        self.audio_edits.clear();
         // User-message projections belong to the session and survive compaction.
     }
 }

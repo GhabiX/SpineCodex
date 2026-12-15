@@ -221,6 +221,27 @@ impl Session {
     }
 }
 
+/// File IDs are immutable. Keep rejection facts across compactions and rollbacks
+/// within the supplied history, including events older than the latest checkpoint.
+pub(super) fn collect_rejected_audio_file_ids(items: &[RolloutItem]) -> BTreeSet<String> {
+    let mut rejected = BTreeSet::new();
+    for item in items {
+        match item {
+            RolloutItem::Compacted(compacted) => {
+                if let Some(metadata) = &compacted.resume_metadata {
+                    rejected.extend(metadata.rejected_audio_file_ids.iter().cloned());
+                }
+            }
+            RolloutItem::EventMsg {
+                metadata: Some(metadata),
+                ..
+            } => rejected.extend(metadata.rejected_audio_file_ids.iter().cloned()),
+            _ => {}
+        }
+    }
+    rejected
+}
+
 impl ContextManager {
     /// Replays stored history without starting a session or acquiring its writer.
     pub(crate) fn reconstruct_rollout(
@@ -233,28 +254,7 @@ impl ContextManager {
         // Use an independent allocator for replay.
         let ids = codex_history::context_ids_from_rollout(rollout_items);
         let mut history = create_history(ids);
-        // Rejection facts are durable across compaction boundaries. File IDs are immutable,
-        // so retaining a fact after rollback is conservative and cannot suppress a different
-        // future upload.
-        let mut rejected_audio_file_ids = BTreeSet::new();
-        for item in rollout_items {
-            match item {
-                RolloutItem::Compacted(compacted) => {
-                    if let Some(metadata) = &compacted.resume_metadata {
-                        rejected_audio_file_ids
-                            .extend(metadata.rejected_audio_file_ids.iter().cloned());
-                    }
-                }
-                RolloutItem::EventMsg {
-                    metadata: Some(metadata),
-                    ..
-                } => {
-                    rejected_audio_file_ids
-                        .extend(metadata.rejected_audio_file_ids.iter().cloned());
-                }
-                _ => {}
-            }
-        }
+        let rejected_audio_file_ids = collect_rejected_audio_file_ids(rollout_items);
         // Select the compaction and suffix that can affect reconstruction.
         let has_legacy_compaction_without_window_number =
             rollout_items.iter().any(|item| {

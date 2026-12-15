@@ -14,6 +14,7 @@ impl CodexSpineCoordinator {
         let mut inputs = Vec::new();
         let mut epoch = ContextEpoch::ZERO;
         let mut projected_source_items = Vec::new();
+        let mut audio_edits = BTreeMap::new();
         let mut next_boundary = 0u64;
         let mut context_window_samples = Vec::new();
         let mut replay_record_thread = replay_thread.clone();
@@ -119,6 +120,23 @@ impl CodexSpineCoordinator {
                     inputs.push(ReplayInput::Archive(record));
                 }
                 RolloutItem::Compacted(compacted) => {
+                    if let Some(edits) = compacted
+                        .resume_metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.spine_audio_edits.as_ref())
+                    {
+                        let replacement =
+                            compacted.replacement_history.as_deref().ok_or_else(|| {
+                                CoordinatorError::Replay("missing audio checkpoint history".into())
+                            })?;
+                        for edit in edits {
+                            let row =
+                                replay_audio_edit(edit, &projected_source_items, replacement)?;
+                            audio_edits.insert(edit.source_index, row);
+                        }
+                        continue;
+                    }
+                    audio_edits.clear();
                     let boundary = RawBoundary(next_boundary);
                     let replacement_items =
                         compacted.replacement_history.clone().unwrap_or_else(|| {
@@ -167,7 +185,10 @@ impl CodexSpineCoordinator {
                         |boundary| boundary.0.saturating_add(1),
                     );
                 }
-                RolloutItem::EventMsg(codex_protocol::protocol::EventMsg::TokenCount(event)) => {
+                RolloutItem::EventMsg {
+                    event: codex_protocol::protocol::EventMsg::TokenCount(event),
+                    ..
+                } => {
                     if let Some(info) = event.info.as_ref() {
                         if let Some(model_context_window) = info.model_context_window {
                             context_window_samples.push(ContextWindowSample {
@@ -192,7 +213,7 @@ impl CodexSpineCoordinator {
                 | RolloutItem::RealtimeItem(_)
                 | RolloutItem::RetainedContext(_)
                 | RolloutItem::WorldState(_)
-                | RolloutItem::EventMsg(_) => {}
+                | RolloutItem::EventMsg { .. } => {}
             }
         }
 
@@ -218,6 +239,22 @@ impl CodexSpineCoordinator {
             .map(|cell| cell.id.clone())
             .zip(projected_source_items.iter().cloned())
             .collect::<BTreeMap<_, _>>();
+        let bind_audio_edits = |runtime: &SamplingRuntime| {
+            if audio_edits.is_empty() {
+                return BTreeMap::new();
+            }
+            let snapshot = runtime.source_snapshot();
+            snapshot
+                .cells()
+                .iter()
+                .enumerate()
+                .filter_map(|(index, cell)| {
+                    audio_edits
+                        .get(&index)
+                        .map(|item| (cell.id.clone(), item.clone()))
+                })
+                .collect()
+        };
         let context = match live_plan {
             Some(plan) => {
                 let node_context_costs = runtime.node_context_costs(&context_window_samples);
@@ -225,6 +262,8 @@ impl CodexSpineCoordinator {
                     &plan,
                     &runtime.source_snapshot(),
                     &source_items,
+                    &bind_audio_edits(&runtime),
+                    None,
                     &node_context_costs,
                     &self.node_prompt,
                 )?
@@ -244,6 +283,7 @@ impl CodexSpineCoordinator {
             .collect();
 
         self.replay_seed = None;
+        self.audio_edits = bind_audio_edits(&runtime);
         self.runtime = runtime;
         self.next_boundary = next_boundary;
         self.source_items = source_items;
@@ -256,4 +296,28 @@ impl CodexSpineCoordinator {
             settled_spawn_call_ids: Vec::new(),
         })
     }
+}
+
+fn replay_audio_edit(
+    edit: &codex_history::SpineAudioEdit,
+    sources: &[ResponseItemEnvelope],
+    replacement: &[ResponseItemEnvelope],
+) -> Result<Option<ResponseItemEnvelope>, CoordinatorError> {
+    let invalid = || CoordinatorError::Replay(format!("invalid audio checkpoint edit {edit:?}"));
+    let source = sources.get(edit.source_index).ok_or_else(invalid)?;
+    let Some(index) = edit.replacement_index else {
+        if matches!(source.item, ResponseItem::Reasoning { .. })
+            || source.audio_parts().next().is_some()
+        {
+            return Ok(None);
+        }
+        return Err(invalid());
+    };
+    let row = replacement.get(index).ok_or_else(invalid)?;
+    if (source.id().is_some() && source.id() != row.id())
+        || row.audio_parts().count() >= source.audio_parts().count()
+    {
+        return Err(invalid());
+    }
+    Ok(Some(row.clone()))
 }

@@ -62,7 +62,14 @@ impl Session {
         let reconstruction = self
             .reconstruct_history_from_rollout(&turn, transformed)
             .await;
+        // Projected rows omit the parent's rejection events and checkpoints.
+        // A paginated child may resume from this checkpoint alone.
+        let mut rejected_audio_file_ids =
+            rollout_reconstruction::collect_rejected_audio_file_ids(prefix);
+        rejected_audio_file_ids.extend(reconstruction.rejected_audio_file_ids);
         let (window_number, window_ids) = self.next_auto_compact_window().await;
+        let mut clock = crate::observation_clock::ObservationClock::default();
+        clock.restore(prefix);
         let mut history = prefix.to_vec();
         history.push(RolloutItem::Compacted(Box::new(CompactedItem {
             message: String::new(),
@@ -81,9 +88,12 @@ impl Session {
                 last_started_turn_id: reconstruction.last_started_turn_id,
                 turn_attribution: reconstruction.turn_attribution,
                 previous_turn_settings: reconstruction.previous_turn_settings,
-                rejected_audio_file_ids: reconstruction.rejected_audio_file_ids.into(),
+                rejected_audio_file_ids: rejected_audio_file_ids.into(),
+                spine_audio_edits: None,
                 next_item_ordinal: Some(codex_history::next_model_id_ordinals(prefix).0),
+                spawn_environment_grant: None,
                 dynamic_tools: None,
+                observation_clock_floor_ms: clock.floor_ms(),
             }),
         })));
         if let Some(snapshot) = reconstruction.world_state_baseline {
