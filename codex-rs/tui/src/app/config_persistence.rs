@@ -972,10 +972,9 @@ impl App {
         let memory_tool_was_enabled = self.config.features.enabled(Feature::MemoryTool);
         self.config = next_config;
         if spine_spawn_max_concurrent_threads_per_session.is_some() {
+            let max_threads = self.config.spine_spawn.max_concurrent_threads_per_session;
             self.chat_widget
-                .set_spine_spawn_max_concurrent_threads_per_session(
-                    self.config.spine_spawn.max_concurrent_threads_per_session,
-                );
+                .set_spine_spawn_max_concurrent_threads_per_session(max_threads);
         }
         self.sync_dot_availability();
         let show_memory_enable_notice =

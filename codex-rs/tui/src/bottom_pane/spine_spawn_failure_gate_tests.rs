@@ -5,10 +5,11 @@ use crate::app_event::AppEvent;
 use crate::app_event_sender::AppEventSender;
 use crate::bottom_pane::CancellationEvent;
 use crate::bottom_pane::bottom_pane_view::BottomPaneView;
+use crate::bottom_pane::tests::test_pane;
 use crate::keymap::RuntimeKeymap;
 use codex_app_server_protocol::ToolRequestUserInputOption;
-use codex_app_server_protocol::ToolRequestUserInputParams;
 use codex_app_server_protocol::ToolRequestUserInputQuestion;
+use codex_protocol::ThreadId;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
@@ -17,11 +18,10 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 use tokio::sync::mpsc::unbounded_channel;
 
-fn request() -> ToolRequestUserInputParams {
-    ToolRequestUserInputParams {
-        thread_id: "00000000-0000-0000-0000-000000000001".to_string(),
-        turn_id: "turn-1".to_string(),
-        item_id: "call-1".to_string(),
+fn request() -> UserInputRequest {
+    UserInputRequest {
+        thread_id: ThreadId::from_string("00000000-0000-0000-0000-000000000001").unwrap(),
+        request_id: RequestId::Integer(41),
         questions: vec![ToolRequestUserInputQuestion {
             id: QUESTION_ID.to_string(),
             header: "Spawn failed".to_string(),
@@ -45,7 +45,6 @@ fn request() -> ToolRequestUserInputParams {
             ]),
         }],
         is_blocking: true,
-        auto_resolution_ms: None,
     }
 }
 
@@ -72,8 +71,8 @@ fn enter_returns_the_selected_action() {
     else {
         panic!("expected thread-scoped user input answer event");
     };
-    assert_eq!(thread_id.to_string(), request().thread_id);
-    assert_eq!(id, "turn-1");
+    assert_eq!(thread_id, request().thread_id);
+    assert_eq!(id, RequestId::Integer(41));
     assert_eq!(
         response
             .answers
@@ -82,6 +81,7 @@ fn enter_returns_the_selected_action() {
         Some(["Continue".to_string()].as_slice())
     );
     assert!(view.is_complete());
+    assert!(rx.try_recv().is_err());
 }
 
 #[test]
@@ -103,8 +103,8 @@ fn number_key_selects_retry_and_esc_is_a_noop() {
     else {
         panic!("expected thread-scoped user input answer event");
     };
-    assert_eq!(thread_id.to_string(), request().thread_id);
-    assert_eq!(id, "turn-1");
+    assert_eq!(thread_id, request().thread_id);
+    assert_eq!(id, RequestId::Integer(41));
     assert_eq!(
         response
             .answers
@@ -112,6 +112,29 @@ fn number_key_selects_retry_and_esc_is_a_noop() {
             .map(|answer| answer.answers.as_slice()),
         Some(["Retry".to_string()].as_slice())
     );
+}
+
+#[test]
+fn matching_request_resolution_dismisses_gate_without_answering() {
+    let (tx, mut rx) = unbounded_channel();
+    let mut pane = test_pane(AppEventSender::new(tx));
+    pane.push_user_input_request(request());
+    assert!(pane.has_active_view());
+
+    assert!(
+        !pane.dismiss_app_server_request(&ResolvedAppServerRequest::UserInput {
+            request_id: RequestId::String("41".to_string()),
+        })
+    );
+    assert!(pane.has_active_view());
+
+    assert!(
+        pane.dismiss_app_server_request(&ResolvedAppServerRequest::UserInput {
+            request_id: RequestId::Integer(41),
+        })
+    );
+    assert!(!pane.has_active_view());
+    assert!(rx.try_recv().is_err());
 }
 
 #[test]
