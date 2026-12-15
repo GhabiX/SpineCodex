@@ -17,6 +17,7 @@ use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::request_user_input::RequestUserInputAnswer;
 use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
+use core_test_support::AnswerPrompt;
 use core_test_support::responses::ResponseMock;
 use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::assert_parent_turn;
@@ -325,9 +326,9 @@ async fn choose_spawn_failure_action(test: &TestCodex, answers: &[&str]) -> Resu
     );
 
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: request.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &request,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     question.id.clone(),
                     RequestUserInputAnswer {
@@ -335,7 +336,7 @@ async fn choose_spawn_failure_action(test: &TestCodex, answers: &[&str]) -> Resu
                     },
                 )]),
             },
-        })
+        )
         .await?;
     Ok(())
 }
@@ -1347,9 +1348,9 @@ async fn failed_continue_returns_to_the_gate_for_the_remaining_failure() -> Resu
     .await;
     assert!(second_gate.questions[0].question.contains("1 of 2"));
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: second_gate.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &second_gate,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     second_gate.questions[0].id.clone(),
                     RequestUserInputAnswer {
@@ -1357,7 +1358,7 @@ async fn failed_continue_returns_to_the_gate_for_the_remaining_failure() -> Resu
                     },
                 )]),
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -1533,7 +1534,11 @@ async fn interrupted_child_enters_the_failure_gate_without_interrupting_parent()
         &server,
         |request: &wiremock::Request| {
             !body_contains(request, BRANCH_PROMPT_MARKER)
-                && body_contains(request, "child interrupted")
+                && has_function_call_output(request, SPAWN_CALL_ID)
+                && body_contains(
+                    request,
+                    "child did not reach a terminal status: Interrupted",
+                )
                 && body_contains(request, "sibling completed before gate")
         },
         sse(vec![
@@ -1593,9 +1598,9 @@ async fn interrupted_child_enters_the_failure_gate_without_interrupting_parent()
     .await;
     assert!(gate.questions[0].question.contains("1 of 2"));
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: gate.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &gate,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     gate.questions[0].id.clone(),
                     RequestUserInputAnswer {
@@ -1603,7 +1608,7 @@ async fn interrupted_child_enters_the_failure_gate_without_interrupting_parent()
                     },
                 )]),
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -1756,9 +1761,9 @@ async fn all_failed_children_share_one_abandon_gate() -> Result<()> {
     .await;
     assert!(gate.questions[0].question.contains("2 of 2"));
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: gate.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &gate,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     gate.questions[0].id.clone(),
                     RequestUserInputAnswer {
@@ -1766,7 +1771,7 @@ async fn all_failed_children_share_one_abandon_gate() -> Result<()> {
                     },
                 )]),
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -1838,7 +1843,11 @@ async fn failed_nested_spawn_returns_to_its_parent_without_a_user_gate() -> Resu
     .await;
     let nested_host_followup = mount_sse_once_match(
         &server,
-        |request: &wiremock::Request| has_function_call_output(request, NESTED_CALL_ID),
+        |request: &wiremock::Request| {
+            has_function_call_output(request, NESTED_CALL_ID)
+                && body_contains(request, "child errored")
+                && body_contains(request, "nested sibling success memory")
+        },
         sse(vec![
             ev_response_created("nested-host-followup-response"),
             ev_assistant_message("nested-host-followup-message", "nested host completed"),
@@ -1874,6 +1883,7 @@ async fn failed_nested_spawn_returns_to_its_parent_without_a_user_gate() -> Resu
 
     let test = spine_builder()
         .with_config(|config| {
+            config.agent_max_depth = 2;
             config.spine_spawn.max_concurrent_threads_per_session = 5;
         })
         .build(&server)
@@ -2685,7 +2695,6 @@ async fn native_fork_preserves_settled_memory_and_child_policy(
     .await;
     test.submit_turn("finish the scoped work, then ask a reviewer")
         .await?;
-    // ResponseMock records requests while matchers run, including rejected parent requests.
     wait_for_request(&child, "native reviewer", |request| {
         request
             .header("thread-id")
@@ -2716,12 +2725,14 @@ async fn native_fork_preserves_settled_memory_and_child_policy(
         request.input()
     );
     let developer_messages = request.message_input_texts("developer");
-    let root_hint = developer_messages
-        .iter()
-        .position(|text| text == "metadata-v2-root-usage-hint");
+    let root_hint = developer_messages.iter().position(|text| {
+        text == "<multi_agent_role>metadata-v2-root-usage-hint</multi_agent_role>"
+    });
     let child_hint = developer_messages
         .iter()
-        .position(|text| text == "metadata-v2-subagent-usage-hint")
+        .position(|text| {
+            text == "<multi_agent_role>metadata-v2-subagent-usage-hint</multi_agent_role>"
+        })
         .expect("child role hint");
     assert_eq!(
         root_hint.is_some(),
@@ -2973,11 +2984,13 @@ async fn spawn_capacity_rejection_and_interrupt_teardown_allow_immediate_reuse()
     let descendant_developer_messages = descendant_request.message_input_texts("developer");
     let inherited_hint = descendant_developer_messages
         .iter()
-        .position(|text| text == "metadata-v2-root-usage-hint")
+        .position(|text| text == "<multi_agent_role>metadata-v2-root-usage-hint</multi_agent_role>")
         .expect("inherited root role hint");
     let descendant_hint = descendant_developer_messages
         .iter()
-        .position(|text| text == "metadata-v2-subagent-usage-hint")
+        .position(|text| {
+            text == "<multi_agent_role>metadata-v2-subagent-usage-hint</multi_agent_role>"
+        })
         .expect("descendant role hint");
     assert!(inherited_hint < descendant_hint);
     assert_eq!(

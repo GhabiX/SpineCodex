@@ -8,7 +8,7 @@ use super::spawn_telemetry::record_spawn_success;
 use super::*;
 use crate::agent::child_config::build_agent_resume_config;
 use crate::agent::helper_daybreak;
-use codex_history::RolloutItem;
+use crate::agent::history::load_agent_model_context;
 use crate::agent::history::prepare_forked_history;
 use crate::agent::registry::SpawnReservation;
 use crate::agent::role::apply_role_to_config;
@@ -20,6 +20,7 @@ use crate::agent::types::SpawnProgramSource;
 use crate::agents_md_manager::SessionInstructions;
 use crate::codex_thread::CodexThread;
 use crate::codex_thread::ThreadConfigSnapshot;
+use crate::codex_thread::resolve_client_inputs;
 use crate::config::PermissionProfileSnapshot;
 use crate::thread_manager::StartThreadOptions;
 use codex_features::Feature;
@@ -53,6 +54,7 @@ pub(crate) struct PreparedAgentSpawn {
     config: Config,
     options: SpawnAgentOptions,
     parent_thread_id: Option<ThreadId>,
+    child_thread_id: Option<ThreadId>,
     multi_agent_version: MultiAgentVersion,
     session_source: Option<SessionSource>,
     notification_source: Option<SessionSource>,
@@ -395,6 +397,7 @@ impl LocalAgentControl {
                 config: config.clone(),
                 options: request.options,
                 parent_thread_id: Some(parent_thread_id),
+                child_thread_id: None,
                 multi_agent_version,
                 notification_source: Some(session_source.clone()),
                 session_source: Some(session_source),
@@ -413,12 +416,12 @@ impl LocalAgentControl {
         prepared: PreparedAgentSpawn,
         initial_input: Vec<UserInput>,
     ) -> CodexResult<LiveAgent> {
+        let initial_input = resolve_client_inputs(initial_input)
+            .await
+            .map_err(|err| err.with_agent_context(AgentErrorContext::InputAdmission))?;
+        let initial_input = SpawnInitialInput::UserInput(initial_input);
         let (agent, _) =
-            Box::pin(self.spawn_prepared_agent_internal(
-                SpawnInitialInput::UserInput(initial_input),
-                prepared,
-            ))
-            .await?;
+            Box::pin(self.spawn_prepared_agent_internal(initial_input, prepared)).await?;
         Ok(agent)
     }
     fn validate_loaded_v2_child(
@@ -872,6 +875,19 @@ impl LocalAgentControl {
         }
     }
 
+    fn generate_child_thread_id(
+        &self,
+        state: &ThreadManagerState,
+        parent_thread_id: Option<ThreadId>,
+    ) -> ThreadId {
+        if let (Some(parent), Some(generate)) = (parent_thread_id, &state.child_thread_id_generator)
+        {
+            generate(parent)
+        } else {
+            self.runtime.generate_thread_id()
+        }
+    }
+
     pub(super) async fn spawn_agent_internal(
         &self,
         config: Config,
@@ -900,13 +916,7 @@ impl LocalAgentControl {
         if let Some(session_source) = session_source.as_ref() {
             self.ensure_execution_capacity(multi_agent_version, session_source)?;
         }
-        let child_thread_id = if let (Some(parent), Some(generate)) =
-            (parent_thread_id, &state.child_thread_id_generator)
-        {
-            generate(parent)
-        } else {
-            self.runtime.generate_thread_id()
-        };
+        let child_thread_id = self.generate_child_thread_id(&state, parent_thread_id);
         let spawn_uses_v2_residency = multi_agent_version.uses_v2_runtime()
             && session_source
                 .as_ref()
@@ -992,6 +1002,7 @@ impl LocalAgentControl {
                 config,
                 options,
                 parent_thread_id,
+                child_thread_id: Some(child_thread_id),
                 multi_agent_version,
                 session_source,
                 notification_source,
@@ -1022,6 +1033,7 @@ impl LocalAgentControl {
             config,
             options,
             parent_thread_id,
+            child_thread_id,
             multi_agent_version,
             session_source,
             notification_source,
@@ -1161,6 +1173,8 @@ impl LocalAgentControl {
         };
         // Fork startup can persist copied history before returning a live child.
         // Publish its deletion relationship before any child storage is created.
+        let child_thread_id = child_thread_id
+            .unwrap_or_else(|| self.generate_child_thread_id(&state, parent_thread_id));
         if state.threads.read().await.contains_key(&child_thread_id) {
             return Err(CodexErr::InvalidRequest(format!(
                 "thread {child_thread_id} is already running",
@@ -1217,7 +1231,7 @@ impl LocalAgentControl {
                         self.clone(),
                         parent_thread_id,
                         inheritance.exec_policy,
-                options.service_tier,
+                        options.service_tier,
                     )
                     .await
             }
@@ -1228,6 +1242,7 @@ impl LocalAgentControl {
                         self.clone(),
                         parent_thread_id,
                         inheritance.exec_policy,
+                        options.service_tier,
                     )
                     .await
             }
@@ -1341,7 +1356,7 @@ impl LocalAgentControl {
                     self.release_execution_reservation(agent_path);
                 }
                 let _ = state.remove_thread(&new_thread.thread_id).await;
-                self.forget_v2_residency(new_thread.thread_id);
+                self.runtime.forget_v2_residency(new_thread.thread_id);
                 self.runtime
                     .registry
                     .release_spawned_thread(new_thread.thread_id);
@@ -1545,8 +1560,11 @@ impl LocalAgentControl {
             .map_err(|err| CodexErr::InvalidRequest(format!("invalid stored agent path: {err}")))?;
         let resumed_agent_nickname = stored_thread.agent_nickname.clone();
         let resumed_agent_role = stored_thread.agent_role.clone();
-        let initial_history =
-            InitialHistory::Resumed(state.load_resumed_history(&stored_thread, &config).await?);
+        let initial_history = InitialHistory::Resumed(
+            state
+                .resumed_history_from_context(&stored_thread, &config, history)
+                .await?,
+        );
         let parent_thread_id = stored_thread.parent_thread_id;
         let multi_agent_version = state
             .effective_multi_agent_version_for_spawn(

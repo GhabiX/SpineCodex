@@ -2433,16 +2433,16 @@ impl ThreadManagerState {
         }
         thread
             .io
-            .submit_with_id(Submission {
+            .submit_with_id(Box::new(Submission {
                 id: submission_id.clone(),
-                op,
+                op: op.into(),
                 turn_extension_init: None,
                 trace: None,
                 parent_turn_id,
                 root_turn_id,
                 residency_guard,
                 message_delivery,
-            })
+            }))
             .await?;
         Ok(submission_id)
     }
@@ -2648,7 +2648,17 @@ impl ThreadManagerState {
                 request.fork_persistence = match &inheritance.prepared_fork {
                     Some(fork) => ForkPersistence::Referenced {
                         history_base: fork.history_base,
-                        inherited_item_count: fork.complete_history.as_ref().ok_or_else(|| CodexErr::Fatal("sampling-boundary fork requires complete history".to_string()))?.len(),
+                        last_inherited_turn_id: fork.last_inherited_turn_id.clone(),
+                        inherited_item_count: fork
+                            .complete_history
+                            .as_ref()
+                            .ok_or_else(|| {
+                                CodexErr::Fatal(
+                                    "sampling-boundary fork requires complete history".to_string(),
+                                )
+                            })?
+                            .len(),
+                        inherited_history_visibility: InheritedHistoryVisibility::Full,
                     },
                     None => ForkPersistence::CopiedDeferred,
                 };
@@ -2753,6 +2763,7 @@ impl ThreadManagerState {
         agent_control: LocalAgentControl,
         parent_thread_id: Option<ThreadId>,
         inherited_exec_policy: Option<Arc<crate::exec_policy::ExecPolicyManager>>,
+        spawn_service_tier: Option<String>,
     ) -> CodexResult<NewThread> {
         let inherited_item_count = prepared
             .complete_history
@@ -2765,13 +2776,17 @@ impl ThreadManagerState {
             .len();
         (options.client_mcp_extensions, options.prompt_cache_key) =
             self.inherited_child_settings(parent_thread_id).await;
-        let mut request =
-            ThreadSpawnRequest::new(options, Arc::clone(&self.auth_manager), agent_control);
+        let (auth_manager, runtime_auth) = self.inherited_child_auth(parent_thread_id).await;
+        let mut request = ThreadSpawnRequest::new(options, auth_manager, agent_control);
+        request.inherited_runtime_auth = Some(runtime_auth);
+        request.child_service_tier = spawn_service_tier.map(ChildServiceTier::Requested);
         request.parent_thread_id = parent_thread_id;
         request.forked_from_thread_id = Some(prepared.source_thread_id);
         request.fork_persistence = ForkPersistence::Referenced {
             history_base: prepared.history_base,
+            last_inherited_turn_id: prepared.last_inherited_turn_id.clone(),
             inherited_item_count,
+            inherited_history_visibility: InheritedHistoryVisibility::Full,
         };
         request.inherited_exec_policy = inherited_exec_policy;
         let result = Box::pin(self.spawn_thread(request)).await;

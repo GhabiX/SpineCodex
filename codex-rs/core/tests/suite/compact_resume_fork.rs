@@ -505,7 +505,10 @@ async fn paginated_prompt_revert_publishes_retained_and_empty_spine_tree() -> Re
             .items
             .iter()
             .filter_map(|item| match item {
-                RolloutItem::EventMsg(EventMsg::TurnStarted(event)) => Some(event.turn_id.clone()),
+                RolloutItem::EventMsg {
+                    event: EventMsg::TurnStarted(event),
+                    ..
+                } => Some(event.turn_id.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>();

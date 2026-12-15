@@ -277,6 +277,101 @@ impl SpanExporter for SpawnSpanExporter {
     }
 }
 
+#[test_case::test_case(false; "native")]
+#[test_case::test_case(true; "spine_batch")]
+#[tokio::test]
+async fn generated_child_id_is_published_for_parent(spine_batch: bool) {
+    let expected_child = ThreadId::new();
+    let requested_parents = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (mut harness, graph) = publication_harness(
+        SpawnEdgeFailure::ErrorAfterCommit,
+        PublicationHistory::Local,
+        {
+            let requested_parents = Arc::clone(&requested_parents);
+            move |parent| {
+                requested_parents
+                    .lock()
+                    .expect("requested parents")
+                    .push(parent);
+                expected_child
+            }
+        },
+    )
+    .await;
+    if spine_batch {
+        harness
+            .config
+            .features
+            .enable(Feature::SpineJit)
+            .expect("enable Spine");
+    }
+    let (parent, thread) = harness.start_paginated_thread().await;
+    let error = if spine_batch {
+        let prompt = [user_message("parent task")];
+        let turn = thread.session.new_default_turn().await;
+        thread
+            .session
+            .record_conversation_items(&turn, turn.model_info(), &prompt)
+            .await;
+        let _sampling = thread
+            .session
+            .begin_spine_sampling(&prompt)
+            .await
+            .expect("start sampling")
+            .expect("Spine sampling");
+        let control = thread
+            .session
+            .services
+            .local_agent_runtime
+            .control(thread.session.session_id());
+        let request = SpawnAgentBatchRequest::new(
+            SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+                parent_thread_id: parent,
+                depth: 1,
+                agent_path: Some(AgentPath::try_from("/root/spine_child_id").expect("child path")),
+                agent_nickname: None,
+                agent_role: None,
+            }),
+            SpawnAgentOptions {
+                fork_mode: Some(SpawnAgentForkMode::FullHistoryAtSamplingStart),
+                fork_parent_spawn_call_id: Some("spine-child-id".to_string()),
+                parent_thread_id: Some(parent),
+                ..Default::default()
+            },
+        );
+        let prepared = control
+            .prepare_agent_spawn_batch(harness.config.clone(), vec![request])
+            .await
+            .expect("prepare batch");
+        control
+            .spawn_prepared_agent_with_metadata(
+                prepared.into_iter().next().expect("prepared child"),
+                Vec::new(),
+            )
+            .await
+            .expect_err("lost commit acknowledgement rejects Spine spawn")
+    } else {
+        spawn_publication_child(&harness, parent, SpawnAgentOptions::default())
+            .await
+            .expect_err("lost commit acknowledgement rejects native spawn")
+    };
+    assert_eq!(
+        error.to_string(),
+        "Fatal error: failed to persist spawned agent relationship"
+    );
+    assert_eq!(
+        graph
+            .list_thread_spawn_children(parent, /*status_filter*/ None)
+            .await
+            .expect("persisted spawn edge"),
+        vec![expected_child],
+    );
+    assert_eq!(
+        *requested_parents.lock().expect("requested parents"),
+        vec![parent]
+    );
+}
+
 #[test_case::test_case(PublicationHistory::Local; "paginated_history")]
 #[test_case::test_case(PublicationHistory::InMemory; "span_timing")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
