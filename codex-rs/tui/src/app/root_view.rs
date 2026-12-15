@@ -442,7 +442,7 @@ impl App {
             self.conversation_frame = frame;
         }
         self.reconcile_local_permissions();
-        self.refresh_server_version_overview_notice(CODEX_CLI_VERSION);
+        self.refresh_server_version_overview_notice(CODEX_CLIENT_VERSION);
         let notify = &self.local_settings.tui.notification_settings;
         tui.set_notification_settings(notify.method, notify.condition);
         self.file_search

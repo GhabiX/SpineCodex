@@ -180,3 +180,43 @@ async fn command_center_routes_queued_trees_and_live_child_replies() -> Result<(
     model.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn returning_to_a_retained_root_keeps_the_server_version_notice() -> Result<()> {
+    use super::super::view_routing_tests::live_app;
+    use super::super::view_routing_tests::park_root;
+    use crate::app::root_view::LoadedRoot;
+    use crate::status::remote_connection::remote_connection_status_value;
+    use crate::version::CODEX_CLIENT_VERSION;
+
+    let (mut app, mut tui, mut server, _events) = Box::pin(live_app()).await?;
+    let thread = server.start_thread(&app.config).await?.session.thread_id;
+    let key = server.backend_id().thread(thread);
+    app.local_settings.tui.show_server_version_notice = true;
+    app.app_server_target = crate::AppServerTarget::Cloud;
+    // The previous Codex release is older than the service protocol but newer
+    // than the independent Spine product version.
+    app.chat_widget.remote_connection =
+        remote_connection_status_value(&app.app_server_target, Some("0.170.0"));
+    let notice = |app: &App| {
+        app.agents_overview
+            .view_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .server_version_notice
+            .clone()
+    };
+    app.refresh_server_version_overview_notice(CODEX_CLIENT_VERSION);
+    let before = notice(&app);
+    assert!(before.is_some());
+
+    park_root(&mut app, &mut tui, key).await?;
+    let store = Arc::clone(&app.threads.parked_stores[&key].store);
+    let prepared = LoadedRoot::from_parked_store(store).await;
+    app.app_server_backend_id = Some(key.backend_id);
+    app.update_server_version_overview_notice(CODEX_CLIENT_VERSION, None);
+    Box::pin(app.activate_loaded_root(&mut tui, &mut server, key, prepared)).await;
+    assert_eq!(notice(&app), before);
+    server.shutdown().await?;
+    Ok(())
+}
