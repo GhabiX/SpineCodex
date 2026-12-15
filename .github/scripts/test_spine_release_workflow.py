@@ -13,6 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SPINE_WORKFLOW = ROOT / ".github" / "workflows" / "spine-release.yml"
+REHEARSAL_WORKFLOW = ROOT / ".github" / "workflows" / "spine-npm-rehearsal.yml"
 UPSTREAM_WORKFLOW = ROOT / ".github" / "workflows" / "rust-release.yml"
 STAGING_SCRIPT = ROOT / "scripts" / "stage_npm_packages.py"
 README = ROOT / "README.md"
@@ -51,11 +52,13 @@ class SpineReleaseWorkflowTest(unittest.TestCase):
         )["toolchain"]["channel"]
         pattern = r"dtolnay/rust-toolchain@([0-9a-f]{40}) # ([0-9.]+)"
         upstream = set(re.findall(pattern, workflow_text(UPSTREAM_WORKFLOW)))
-        product = re.findall(pattern, workflow_text(SPINE_WORKFLOW))
-        self.assertEqual(len(product), 2)
-        for pin, version in product:
-            self.assertEqual(version, channel)
-            self.assertIn((pin, version), upstream)
+        for path, count in ((SPINE_WORKFLOW, 2), (REHEARSAL_WORKFLOW, 1)):
+            with self.subTest(workflow=path.name):
+                pins = re.findall(pattern, workflow_text(path))
+                self.assertEqual(len(pins), count)
+                for pin, version in pins:
+                    self.assertEqual(version, channel)
+                    self.assertIn((pin, version), upstream)
 
     def test_release_notes_execute_against_current_version_sources(self) -> None:
         workflow = workflow_text(SPINE_WORKFLOW)

@@ -9,7 +9,7 @@ pub const SUPPORTS_MANAGED_APP_SERVER: bool = false;
 // Cargo inherits this crate's version from workspace.package.version.
 pub const CODEX_COMPAT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CODEX_UPSTREAM_TAG: &str = concat!("rust-v", env!("CARGO_PKG_VERSION"));
-pub const CODEX_UPSTREAM_COMMIT: &str = "29eb79e9866b3262a777fdf8195c1b9e63684c91";
+pub const CODEX_UPSTREAM_COMMIT: &str = "50c90d2e9294930c2a5ee77eb106498f1e2a096e";
 pub const NPM_PACKAGE: &str = "@spinejit/spine-codex";
 pub const NPM_PACKAGE_LATEST: &str = "@spinejit/spine-codex@latest";
 pub const NPM_GLOBAL_UPDATE_ARGS: &[&str] = &["install", "-g", NPM_PACKAGE_LATEST];
