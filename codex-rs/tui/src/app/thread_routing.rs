@@ -10,7 +10,6 @@ use super::session_lifecycle::ThreadAttachPresentation;
 use super::*;
 use crate::app_event::ThreadTitleDestination;
 use crate::chatwidget::ThreadInputStateRestoreMode;
-use codex_app_server_protocol::CollabAgentStatus;
 use codex_app_server_protocol::ThreadStartedNotification;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::TurnInterruptParams;
@@ -19,47 +18,6 @@ use codex_utils_path_uri::PathUri;
 
 // Leave time for side-thread cleanup and unsubscribe inside the two-second exit budget.
 const REALTIME_STOP_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 1);
-
-impl AppEventSender {
-    pub(super) fn spine_projection_for_notification(
-        &self,
-        thread_id: ThreadId,
-        notification: &ServerNotification,
-    ) -> Option<AppEvent> {
-        let event = match notification {
-            ServerNotification::SpineTreeUpdated(snapshot) => AppEvent::UpsertSpineTreeCell {
-                snapshot: snapshot.clone(),
-            },
-            ServerNotification::SpineSpawnProgressUpdated(progress) => {
-                AppEvent::UpsertSpineSpawnProgressCell {
-                    notification: progress.clone(),
-                }
-            }
-            ServerNotification::ThreadReverted(_) => {
-                AppEvent::InvalidateSpineTreeView { thread_id }
-            }
-            ServerNotification::TurnCompleted(event) => match event.turn.status {
-                TurnStatus::Completed => AppEvent::ClearCompletedTurnSpineOverlays {
-                    parent_thread_id: thread_id,
-                    turn_id: event.turn.id.clone(),
-                },
-                TurnStatus::Interrupted | TurnStatus::Failed => {
-                    AppEvent::ClearIncompleteSpineOverlays {
-                        parent_thread_id: thread_id,
-                        turn_id: Some(event.turn.id.clone()),
-                    }
-                }
-                TurnStatus::InProgress => return None,
-            },
-            ServerNotification::ThreadClosed(_) => AppEvent::ClearIncompleteSpineOverlays {
-                parent_thread_id: thread_id,
-                turn_id: None,
-            },
-            _ => return None,
-        };
-        Some(self.stamp_spine_projection(event))
-    }
-}
 
 impl App {
     pub(super) fn conversation_backend_id(
@@ -1553,132 +1511,6 @@ impl App {
         }
         self.refresh_pending_thread_approvals().await;
         Ok(())
-    }
-
-    async fn route_spine_projection_notification(
-        &mut self,
-        thread_id: ThreadId,
-        store: &Arc<Mutex<ThreadEventStore>>,
-        notification: &ServerNotification,
-    ) {
-        if let ServerNotification::SpineSpawnProgressUpdated(progress) = notification {
-            if store.lock().await.active_turn_id() != Some(progress.turn_id.as_str()) {
-                return;
-            }
-            // Child activity can arrive before the queued progress reaches the UI.
-            self.threads
-                .agent_navigation
-                .admit_spine_spawn(thread_id, progress);
-        }
-        let Some(event) = self
-            .app_event_tx
-            .spine_projection_for_notification(thread_id, notification)
-        else {
-            return;
-        };
-        // Navigation can overtake this projection. Keep its original widget address
-        // and use the app's rollback epoch even when the widget has its own mailbox.
-        let sender = self
-            .thread_views
-            .get(self.thread_view_key(thread_id))
-            .filter(|view| {
-                view.receives_from(store) && view.chat_widget.event_sender().routes_to_view()
-            })
-            .map_or(&self.app_event_tx, |view| view.chat_widget.event_sender());
-        sender.send(event);
-    }
-
-    async fn route_spine_activity(
-        &mut self,
-        child_thread_id: ThreadId,
-        notification: &ServerNotification,
-        status: Option<CollabAgentStatus>,
-    ) {
-        let Some(store) = self
-            .threads
-            .thread_event_channels
-            .get(&child_thread_id)
-            .map(|channel| Arc::clone(&channel.store))
-        else {
-            return;
-        };
-        let child_thread_id = child_thread_id.to_string();
-        let Some((parent_thread_id, turn_id, call_id)) =
-            self.spine_tree_views
-                .iter()
-                .find_map(|(parent_thread_id, state)| {
-                    state
-                        .overlay_key_for_child_thread(&child_thread_id)
-                        .map(|(turn_id, call_id)| (*parent_thread_id, turn_id, call_id))
-                })
-        else {
-            return;
-        };
-        let seeded = self
-            .spine_tree_views
-            .get(&parent_thread_id)
-            .is_some_and(|state| state.is_activity_seeded(&turn_id, &call_id, &child_thread_id));
-        let changed = if !seeded {
-            let notifications = {
-                let store = store.lock().await;
-                store
-                    .buffer
-                    .iter()
-                    .filter_map(|event| match event {
-                        ThreadBufferedEvent::Notification(notification) => {
-                            Some(notification.as_ref().clone())
-                        }
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-            };
-            if let Some(state) = self.spine_tree_views.get_mut(&parent_thread_id) {
-                let mut changed = state.seed_activity(
-                    &turn_id,
-                    &call_id,
-                    &child_thread_id,
-                    notifications.into_iter(),
-                );
-                if let Some(status) = status {
-                    changed |= state.update_status(&turn_id, &call_id, &child_thread_id, status);
-                }
-                changed
-            } else {
-                false
-            }
-        } else if let Some(state) = self.spine_tree_views.get_mut(&parent_thread_id) {
-            state.apply_activity(&turn_id, &call_id, &child_thread_id, notification, status)
-        } else {
-            false
-        };
-        if changed {
-            self.app_event_tx
-                .send(AppEvent::SpineTreeViewChanged { parent_thread_id });
-        }
-    }
-
-    pub(super) async fn spine_activity_seed_notifications(
-        &self,
-        child_thread_id: ThreadId,
-    ) -> Option<Vec<ServerNotification>> {
-        let store = self
-            .threads
-            .thread_event_channels
-            .get(&child_thread_id)
-            .map(|channel| Arc::clone(&channel.store))?;
-        let store = store.lock().await;
-        Some(
-            store
-                .buffer
-                .iter()
-                .filter_map(|event| match event {
-                    ThreadBufferedEvent::Notification(notification) => {
-                        Some(notification.as_ref().clone())
-                    }
-                    _ => None,
-                })
-                .collect(),
-        )
     }
 
     /// Locally remembers receiver threads referenced by a collab notification.

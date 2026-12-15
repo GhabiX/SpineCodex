@@ -287,6 +287,8 @@ mod safety_recourse;
 mod server_version_notice;
 mod session_lifecycle;
 mod session_picker;
+mod spine_feedback;
+mod spine_projection;
 mod side;
 mod side_focus;
 mod side_pane;

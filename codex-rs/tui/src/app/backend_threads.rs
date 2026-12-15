@@ -398,35 +398,6 @@ impl App {
             self.handle_background_notification(key, notification.clone());
         }
     }
-
-    fn observe_parked_spine_activity(&mut self, key: ThreadKey, notification: &ServerNotification) {
-        let mut owners = self.thread_views.iter_mut().filter_map(|(owner, view)| {
-            let owner = owner.filter(|root| root.backend_id == key.backend_id && *root != key)?;
-            let parked = self.threads.parked_stores.get(&owner)?;
-            if !view.receives_from(&parked.store) || !view.chat_widget.is_agent_turn_running() {
-                return None;
-            }
-            let root = view.parked.as_mut()?;
-            if !root.navigation.is_parent_owned(key.thread_id) {
-                return None;
-            }
-            let tree = root.spine_tree.as_mut()?;
-            let child = key.thread_id.to_string();
-            let (turn, call) = tree.overlay_key_for_child_thread(&child)?;
-            (view.chat_widget.last_turn_id() == Some(&turn)).then_some((tree, turn, call, child))
-        });
-        if let Some((tree, turn, call, child)) = owners.next()
-            && owners.next().is_none()
-        {
-            tree.apply_activity(
-                &turn,
-                &call,
-                &child,
-                notification,
-                crate::history_cell::spine_spawn_status(notification),
-            );
-        }
-    }
 }
 
 impl BackendThreads {

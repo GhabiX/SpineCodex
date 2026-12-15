@@ -5,9 +5,7 @@
 use super::thread_views::ThreadView;
 use super::view_history::HistoryOutput;
 use super::*;
-use crate::app_event::SpineProjectionEvent;
 use crate::backend_id::ThreadKey;
-use crate::history_cell::SpineTreeViewState;
 
 impl App {
     pub(super) fn local_thread_event_store(
@@ -285,61 +283,6 @@ impl AppEvent {
 }
 
 impl ThreadView {
-    fn apply_parked_spine_projection(
-        &mut self,
-        parent: ThreadId,
-        projection: SpineProjectionEvent,
-    ) {
-        let Some(root) = self.parked.as_mut() else {
-            return;
-        };
-        let new_tree = || SpineTreeViewState::new(self.chat_widget.config_ref().animations);
-        match projection {
-            SpineProjectionEvent::TreeUpdated(snapshot) => {
-                let tree = root.spine_tree.get_or_insert_with(new_tree);
-                tree.apply_tree_update_awaiting_terminal_activity(snapshot);
-                // A later snapshot can replace the handoff before turn completion.
-                // Retire only the children in the accepted snapshot.
-                if let Some(current) = tree.snapshot()
-                    && !current.settled_spawn_thread_ids.is_empty()
-                {
-                    let children = current
-                        .settled_spawn_thread_ids
-                        .iter()
-                        .filter_map(|id| ThreadId::from_string(id).ok())
-                        .collect::<Vec<_>>();
-                    root.navigation.retire_spawn_subtrees(&children);
-                }
-            }
-            SpineProjectionEvent::SpawnProgressUpdated(progress)
-                if self.chat_widget.is_agent_turn_running()
-                    && self.chat_widget.last_turn_id() == Some(&progress.turn_id) =>
-            {
-                root.navigation.admit_spine_spawn(parent, &progress);
-                root.spine_tree
-                    .get_or_insert_with(new_tree)
-                    .apply_spawn_progress(progress);
-            }
-            SpineProjectionEvent::ClearCompletedTurnOverlays { turn_id, .. } => {
-                if let Some(tree) = &mut root.spine_tree {
-                    let children = tree.incomplete_spawn_root_thread_ids(Some(&turn_id));
-                    tree.clear_completed_spawn_overlays(&turn_id);
-                    root.navigation.retire_spawn_subtrees(&children);
-                }
-            }
-            SpineProjectionEvent::ClearIncompleteOverlays { turn_id, .. } => {
-                if let Some(tree) = &mut root.spine_tree {
-                    let children = tree.incomplete_spawn_root_thread_ids(turn_id.as_deref());
-                    tree.clear_incomplete_spawn_overlays(turn_id.as_deref());
-                    root.navigation.retire_spawn_subtrees(&children);
-                }
-            }
-            SpineProjectionEvent::Invalidate { .. } => root.spine_tree = None,
-            SpineProjectionEvent::SpawnProgressUpdated(_)
-            | SpineProjectionEvent::ViewChanged { .. } => {}
-        }
-    }
-
     fn apply_background_event(&mut self, tui: &tui::Tui, event: AppEvent) {
         let mut output = HistoryOutput::for_view(tui, self);
         match event {
