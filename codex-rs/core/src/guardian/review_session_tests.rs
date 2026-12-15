@@ -1328,6 +1328,8 @@ async fn guardian_review_session_config_forces_spine_features_off() {
         ReasoningSummaryConfig::default(),
         /*personality*/ None,
         ResolvedModelMessages::bundled(),
+        /*deny_threshold_basis_points*/ None,
+        ReviewRetrieval::ConversationHistory,
     )
     .expect("guardian config");
 

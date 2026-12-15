@@ -89,7 +89,11 @@ async fn build_prompt_input_includes_context_and_user_message(spine_enabled: boo
     };
     assert_eq!(
         strip_response_item_id(strip_metadata(user_message.clone())),
-        user_message_item("hello from debug prompt")
+        user_message_item(if spine_enabled {
+            "[U1]\nhello from debug prompt"
+        } else {
+            "hello from debug prompt"
+        })
     );
     assert!(
         matches!(reminder, ResponseItem::Message { role, content, .. }

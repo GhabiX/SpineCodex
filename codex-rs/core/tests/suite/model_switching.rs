@@ -1495,7 +1495,7 @@ async fn spine_model_switch_preserves_prepared_instructions_and_request_prefix()
                     .expect("model prompt template")
                     .instructions_template = Some(format!(
                     "Keep the {slug} native prefix.\n\n## Plan tool\nWhen using the planning tool:\n- filtered-plan-sentinel\n"
-                ));
+                ).into());
                 model
             })
             .collect(),

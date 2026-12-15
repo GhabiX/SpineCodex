@@ -108,10 +108,7 @@ impl ToolExecutor<ToolInvocation> for SpineHandler {
         true
     }
 
-    fn handle<'a>(&'a self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'a>
-    where
-        ToolInvocation: 'a,
-    {
+    fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
         Box::pin(self.handle_call(invocation))
     }
 }
@@ -130,7 +127,7 @@ impl SpineHandler {
             ..
         } = invocation;
         let origin = spine_core::host::ExecutionOrigin::Direct {
-            execution_ref: call_id.clone(),
+            execution_ref: call_id.to_string(),
         };
         if step_context.turn.collaboration_mode().mode == ModeKind::Plan {
             return Err(FunctionCallError::RespondToModel(

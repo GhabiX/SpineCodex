@@ -970,7 +970,7 @@ impl RolloutDebugRedactor {
                 realtime_active: item.realtime_active,
             },
             RolloutItem::WorldState(item) => DebugRolloutRecord::WorldState { full: item.full },
-            RolloutItem::EventMsg(event) => DebugRolloutRecord::Event {
+            RolloutItem::EventMsg { event, .. } => DebugRolloutRecord::Event {
                 event: redact_event(event),
             },
             RolloutItem::TokenUsageRecord(record) => DebugRolloutRecord::TokenUsageRecord {
@@ -1897,6 +1897,7 @@ fn redact_event(event: EventMsg) -> DebugEvent {
         | EventMsg::ExecCommandEnd(_)
         | EventMsg::ViewImageToolCall(_)
         | EventMsg::ExecApprovalRequest(_)
+        | EventMsg::PermissionReplyError { .. }
         | EventMsg::RequestPermissions(_)
         | EventMsg::RequestUserInput(_)
         | EventMsg::DynamicToolCallRequest(_)
@@ -1953,6 +1954,7 @@ macro_rules! event_kinds {
         fn event_kind(event: &EventMsg) -> &'static str {
             match event {
                 EventMsg::NetworkApprovalResolved { .. } => "network_approval_resolved",
+                EventMsg::PermissionReplyError { .. } => "permission_reply_error",
                 $(EventMsg::$variant $(($payload))? => $kind,)*
             }
         }
