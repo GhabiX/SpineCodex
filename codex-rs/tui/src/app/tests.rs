@@ -200,6 +200,7 @@ async fn append_prompt_edit_turn(
     for item in [
         RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_id: turn_id.into(),
+            client_turn_id: None,
             root_turn_id: None,
             turn_attribution: None,
             trace_id: None,
@@ -221,6 +222,7 @@ async fn append_prompt_edit_turn(
         })),
         RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
             turn_id: turn_id.into(),
+            client_turn_id: None,
             root_turn_id: None,
             last_agent_message: None,
             error: None,
@@ -247,7 +249,7 @@ async fn prompt_edit_reverts_buffered_turn_and_preserves_attachments() -> Result
         filename_ts,
         "2025-01-05T12:00:00Z",
         "unused preview",
-        Some("test-provider"),
+        Some(&config.model_provider_id),
         /*git_info*/ None,
     )
     .expect("materialized rollout should be created");
@@ -286,7 +288,12 @@ async fn prompt_edit_reverts_buffered_turn_and_preserves_attachments() -> Result
             &app.local_settings,
             config.clone(),
             source_thread_id,
-            crate::app_server_session::ResumeModelSettings::OverrideFromCurrentConfig,
+            crate::app_server_session::ResumeModelSettings::Launch {
+                model: config.model.clone(),
+                effort: config
+                    .model_reasoning_effort
+                    .map(|effort| serde_json::json!(effort)),
+            },
         )
         .await?;
     let selected_turn = started.turns[1].clone();
@@ -294,6 +301,7 @@ async fn prompt_edit_reverts_buffered_turn_and_preserves_attachments() -> Result
         .await?;
     {
         let mut store = app
+            .threads
             .thread_event_channels
             .get(&source_thread_id)
             .expect("source thread event channel")
@@ -432,7 +440,7 @@ async fn prompt_edit_before_first_prompt_reverts_current_thread() -> Result<()> 
         "2025-01-05T12-00-00",
         "2025-01-05T12:00:00Z",
         "first prompt",
-        Some("test-provider"),
+        Some(&config.model_provider_id),
         /*git_info*/ None,
     )
     .expect("materialized rollout should be created");
@@ -463,7 +471,12 @@ async fn prompt_edit_before_first_prompt_reverts_current_thread() -> Result<()> 
             &app.local_settings,
             config.clone(),
             source_thread_id,
-            crate::app_server_session::ResumeModelSettings::OverrideFromCurrentConfig,
+            crate::app_server_session::ResumeModelSettings::Launch {
+                model: config.model.clone(),
+                effort: config
+                    .model_reasoning_effort
+                    .map(|effort| serde_json::json!(effort)),
+            },
         )
         .await?;
     let selected_turn = started.turns[0].clone();
@@ -471,6 +484,7 @@ async fn prompt_edit_before_first_prompt_reverts_current_thread() -> Result<()> 
         .await?;
     {
         let mut store = app
+            .threads
             .thread_event_channels
             .get(&source_thread_id)
             .expect("source thread event channel")
@@ -1515,14 +1529,16 @@ async fn reset_thread_event_state_aborts_listener_tasks() {
 }
 
 #[tokio::test]
-async fn spine_projection_fifo_is_independent_of_full_thread_channel() -> Result<()> {
+async fn spine_projection_fifo_is_independent_of_replay_buffer_capacity() -> Result<()> {
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let thread_id = ThreadId::new();
     app.primary_thread_id = Some(thread_id);
-    app.thread_event_channels
+    app.threads
+        .thread_event_channels
         .insert(thread_id, ThreadEventChannel::new(/*capacity*/ 1));
-    app.set_thread_active(thread_id, /*active*/ true).await;
-    app.thread_event_channels
+    app.bind_thread_view(Some(thread_id));
+    app.threads
+        .thread_event_channels
         .get(&thread_id)
         .unwrap()
         .store
@@ -1585,8 +1601,9 @@ async fn record_test_running_agent(app: &mut App, thread_id: ThreadId) {
         .lock()
         .await
         .push_notification(turn_started_notification(thread_id, "turn-running"));
-    app.thread_event_channels.insert(thread_id, channel);
-    app.agent_navigation
+    app.threads.thread_event_channels.insert(thread_id, channel);
+    app.threads
+        .agent_navigation
         .record_sub_agent_activity(SubAgentActivityDisplay {
             thread_id,
             agent_path: "/root/spine-child".to_string(),
@@ -1599,9 +1616,10 @@ async fn native_agent_picker_shows_spine_spawn_summary() -> Result<()> {
     let mut app = make_test_app().await;
     let mut app_server =
         crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
-    let parent_thread_id = ThreadId::new();
-    let child_thread_id = ThreadId::new();
-    app.active_thread_id = Some(parent_thread_id);
+    let parent_thread_id = ThreadId::from_string("00000000-0000-0000-0000-000000000001")?;
+    let child_thread_id = ThreadId::from_string("00000000-0000-0000-0000-000000000002")?;
+    app.ensure_thread_channel(parent_thread_id);
+    app.bind_thread_view(Some(parent_thread_id));
     app.chat_widget
         .handle_thread_session_quiet(test_thread_session(
             parent_thread_id,
@@ -1735,7 +1753,7 @@ async fn late_spawn_progress_does_not_revive_interrupted_turn_overlay() -> Resul
             .get(&parent_thread_id)
             .is_some_and(|state| state.has_spawn_call("spawn-old"))
     );
-    assert!(app.agent_navigation.get(&child_thread_id).is_none());
+    assert!(app.threads.agent_navigation.get(&child_thread_id).is_none());
 
     app.enqueue_thread_notification(
         parent_thread_id,
@@ -1770,7 +1788,7 @@ async fn late_spawn_progress_does_not_revive_interrupted_turn_overlay() -> Resul
             .get(&parent_thread_id)
             .is_some_and(|state| state.has_spawn_call("spawn-old"))
     );
-    assert!(app.agent_navigation.get(&child_thread_id).is_none());
+    assert!(app.threads.agent_navigation.get(&child_thread_id).is_none());
 
     app_server.shutdown().await.expect("app server shutdown");
     Ok(())
@@ -3701,11 +3719,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
                 format!("{composer}\n\n{exit}")
             );
             let saved_message = format!("Saved work from child-{index}");
-            while let Ok(event) = app_event_rx.try_recv() {
-                if let AppEvent::InsertHistoryCell(cell) = event {
-                    app.transcript_cells.push(Arc::from(cell));
-                }
-            }
+            drain_app_events(&mut app, &mut tui, &mut app_server, &mut app_event_rx).await?;
             assert!(
                 app.render_transcript_lines_for_reflow(/*width*/ 80)
                     .lines
@@ -3715,6 +3729,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
             app.select_agent_thread(&mut tui, &mut app_server, root_thread_id)
                 .await?;
             app_server.thread_unsubscribe(child_thread_id).await?;
+            app.invalidate_thread_view(app.thread_view_key(child_thread_id));
             let closed = tokio::time::timeout(Duration::from_secs(/*secs*/ 5), async {
                 while let Some(event) = app_server.next_event().await {
                     if matches!(&event.event,
@@ -3739,11 +3754,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
                 app_server.thread_read(child_thread_id, /*include_turns*/ false).await?.status,
                 codex_app_server_protocol::ThreadStatus::NotLoaded
             ));
-            while let Ok(event) = app_event_rx.try_recv() {
-                if let AppEvent::InsertHistoryCell(cell) = event {
-                    app.transcript_cells.push(Arc::from(cell));
-                }
-            }
+            drain_app_events(&mut app, &mut tui, &mut app_server, &mut app_event_rx).await?;
             assert!(
                 app.render_transcript_lines_for_reflow(/*width*/ 80)
                     .lines
@@ -4778,7 +4789,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         config.codex_home.join("config.toml"),
         // Each thread reloads this footer. Omit the platform-specific working directory.
         format!(
-            "openai_base_url = '{}/v1'\ndefault_permissions = ':workspace'\n[permissions.side-reader]\nextends = ':read-only'\n[tui]\nstatus_line = ['model-with-reasoning']",
+            "openai_base_url = '{}/v1'\ndefault_permissions = ':workspace'\n[permissions.side-reader]\nextends = ':read-only'\n[features]\nspine_jit = false\n[tui]\nstatus_line = ['model-with-reasoning']",
             model.uri()
         ),
     )?;

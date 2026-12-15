@@ -285,6 +285,14 @@ impl AppEventSender {
         sender
     }
 
+    pub(crate) fn with_history_replay_of(&self, replay_sender: &Self) -> Self {
+        Self {
+            history_replay_owner: replay_sender.history_replay_owner,
+            spine_projection_epochs: Arc::clone(&replay_sender.spine_projection_epochs),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn current_history_replay_epoch(&self) -> u64 {
         self.history_replay_epoch.load(Ordering::Relaxed)
     }
