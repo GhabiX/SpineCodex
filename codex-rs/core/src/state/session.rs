@@ -251,6 +251,13 @@ impl SessionState {
             .unwrap_or_else(|| self.history.clone())
     }
 
+    pub(crate) fn same_audio_input(&self, snapshot: &ContextManager) -> bool {
+        match &self.spine_runtime {
+            Some(_) => self.clone_model_context().same_audio_input(snapshot),
+            None => self.history.same_audio_input(snapshot),
+        }
+    }
+
     pub(crate) fn replay_spine_history(
         &mut self,
         rollout_items: &[codex_history::RolloutItem],

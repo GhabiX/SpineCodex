@@ -5372,7 +5372,7 @@ impl Session {
                 started_item,
             } => {
                 // Audio edits address the model-visible buffer captured for sampling.
-                if !state.clone_model_context().same_audio_input(snapshot) {
+                if !state.same_audio_input(snapshot) {
                     return Ok(false);
                 }
                 audio = Some((snapshot, changes));

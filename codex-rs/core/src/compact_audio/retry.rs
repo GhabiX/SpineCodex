@@ -229,7 +229,8 @@ impl Recovery {
                 break;
             }
             let mut items = current.annotated_items().to_vec();
-            let changes = apply_edits(&mut items, Edits::from([(item, vec![part])]));
+            let changes =
+                super::spine::edit_checkpoint(sess, &mut items, Edits::from([(item, vec![part])]));
             if install_checkpoint(sess, step, &current, items, changes).await? {
                 break;
             }

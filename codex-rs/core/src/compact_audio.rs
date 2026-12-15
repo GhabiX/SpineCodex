@@ -35,6 +35,7 @@ use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
 
 mod retry;
+mod spine;
 #[cfg(test)]
 #[path = "compact_audio_tests.rs"]
 mod tests;
@@ -130,24 +131,26 @@ fn locate_clips(history: &ContextManager, prompt: &[ResponseItemEnvelope]) -> Op
     Some(clips)
 }
 
-fn apply_edits(
+fn apply_edits(items: &mut Vec<ResponseItemEnvelope>, edits: Edits) {
+    apply_edits_with(items, edits, |_, _| {});
+}
+
+fn apply_edits_with(
     items: &mut Vec<ResponseItemEnvelope>,
     edits: Edits,
-) -> BTreeMap<usize, Option<usize>> {
-    let mut changes = BTreeMap::new();
+    mut on_edit: impl FnMut(usize, bool),
+) {
     let Some((&first_edit, _)) = edits.first_key_value() else {
-        return changes;
+        return;
     };
     // Responses can discard reasoning with a mismatched prefix. Keep the
     // unaffected prefix and explicitly retire reasoning after the first edit.
     let mut index = 0;
-    let mut removed = 0;
     items.retain_mut(|envelope| {
         let position = index;
         index += 1;
         if position > first_edit && matches!(envelope.item, ResponseItem::Reasoning { .. }) {
-            changes.insert(position, None);
-            removed += 1;
+            on_edit(position, /*retained*/ false);
             return false;
         }
         let Some(parts) = edits.get(&position) else {
@@ -177,8 +180,7 @@ fn apply_edits(
                     content.drain(media_range(&content, part));
                 }
                 if content.is_empty() {
-                    changes.insert(position, None);
-                    removed += 1;
+                    on_edit(position, /*retained*/ false);
                     return false;
                 }
                 set_annotated_content(&mut envelope.item, content);
@@ -204,10 +206,9 @@ fn apply_edits(
         if let Some(metadata) = &mut envelope.metadata {
             metadata.mark_retained_sources_incomplete();
         }
-        changes.insert(position, Some(position - removed));
+        on_edit(position, /*retained*/ true);
         true
     });
-    changes
 }
 
 pub(crate) fn request_exceeds_budget(
@@ -282,7 +283,7 @@ impl AudioTrim {
             *ran_pre_compact = true;
         }
         let mut items = history.annotated_items().to_vec();
-        let changes = apply_edits(&mut items, self.edits);
+        let changes = spine::edit_checkpoint(sess, &mut items, self.edits);
         if !install_checkpoint(sess, step, history, items, changes).await? {
             return Ok(false);
         }
