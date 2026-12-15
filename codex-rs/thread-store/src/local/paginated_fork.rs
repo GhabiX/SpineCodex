@@ -277,16 +277,15 @@ fn find_spine_sampling_boundary_blocking(
     let mut complete_history = vec![RolloutItem::SessionMeta(Box::new(session_meta))];
     let mut open_sampling = None;
     for segment in lineage.segments() {
-        let mut file = codex_rollout::open_rollout_seekable_reader(
-            segment.rollout_path.as_path(),
-            &is_cancelled,
-        )
-        .map_err(|err| ThreadStoreError::Internal {
-            message: format!(
-                "failed to open sampling-boundary rollout {}: {err}",
-                segment.rollout_path.display()
-            ),
-        })?;
+        let mut file = lineage
+            .reads
+            .open(&segment.rollout_path, &is_cancelled)
+            .map_err(|err| ThreadStoreError::Internal {
+                message: format!(
+                    "failed to open sampling-boundary rollout {}: {err}",
+                    segment.rollout_path.display()
+                ),
+            })?;
         let end_byte_offset = match segment.end {
             Some(end) => end.end_byte_offset,
             None => file
