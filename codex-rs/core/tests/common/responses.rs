@@ -1171,20 +1171,14 @@ pub async fn mount_response_handler(
 }
 
 fn base_mock(matcher: impl Match + 'static) -> (MockBuilder, ResponseMock) {
-    response_mock_for_path(".*/responses$", matcher)
-}
-
-fn response_mock_for_path(
-    path: &str,
-    matcher: impl Match + 'static,
-) -> (MockBuilder, ResponseMock) {
     let response_mock = ResponseMock {
         requests: Arc::default(),
         request_log_updated: Arc::default(),
     };
     let recorder = response_mock.clone();
-    let mock = Mock::given(method("POST")).and(path_regex(path)).and(
-        move |request: &wiremock::Request| {
+    let mock = Mock::given(method("POST"))
+        .and(path_regex(".*/responses$"))
+        .and(move |request: &wiremock::Request| {
             let matched = matcher.matches(request);
             // Keep matches visible even if validation panics in wiremock's connection task.
             if matched {
@@ -1198,8 +1192,7 @@ fn response_mock_for_path(
             // A fallback mock may still serve a rejected request.
             validate_request_body_invariants(request);
             matched
-        },
-    );
+        });
     (mock, response_mock)
 }
 
@@ -1622,14 +1615,6 @@ pub async fn mount_response_sequence(
     server: &MockServer,
     responses: Vec<ResponseTemplate>,
 ) -> ResponseMock {
-    mount_sequence_at(server, ".*/responses$", responses).await
-}
-
-async fn mount_sequence_at(
-    server: &MockServer,
-    path: &str,
-    responses: Vec<ResponseTemplate>,
-) -> ResponseMock {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
 
@@ -1654,34 +1639,13 @@ async fn mount_sequence_at(
         responses,
     };
 
-    let (mock, response_mock) = response_mock_for_path(path, any());
+    let (mock, response_mock) = base_mock(any());
     mock.respond_with(responder)
         .up_to_n_times(num_calls as u64)
         .expect(num_calls as u64)
         .mount(server)
         .await;
     response_mock
-}
-
-/// Capture the legacy compact endpoint used by Spine's v1 compaction regressions.
-/// Native U compaction uses the standard Responses SSE helpers instead.
-pub async fn mount_compact_json_once(server: &MockServer, body: Value) -> ResponseMock {
-    mount_compact_response_sequence(
-        server,
-        vec![
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "application/json")
-                .set_body_json(body),
-        ],
-    )
-    .await
-}
-
-pub async fn mount_compact_response_sequence(
-    server: &MockServer,
-    responses: Vec<ResponseTemplate>,
-) -> ResponseMock {
-    mount_sequence_at(server, ".*/responses/compact$", responses).await
 }
 
 /// Validate invariants on the request body sent to `/v1/responses`.
