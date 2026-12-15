@@ -219,7 +219,7 @@ impl Recovery {
         // A steer may have appended another input during validation. Remove
         // only the identified occurrence and preserve the entire live suffix.
         loop {
-            let current = sess.clone_history().await;
+            let current = sess.clone_model_context().await;
             if current.history_version() != submitted.history.history_version()
                 || current.annotated_items().get(item)
                     != submitted.history.annotated_items().get(item)
@@ -229,8 +229,8 @@ impl Recovery {
                 break;
             }
             let mut items = current.annotated_items().to_vec();
-            apply_edits(&mut items, Edits::from([(item, vec![part])]));
-            if install_checkpoint(sess, step, &current, items).await {
+            let changes = apply_edits(&mut items, Edits::from([(item, vec![part])]));
+            if install_checkpoint(sess, step, &current, items, changes).await? {
                 break;
             }
         }

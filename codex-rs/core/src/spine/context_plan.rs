@@ -30,6 +30,8 @@ pub(crate) fn prepare_codex_context_plan<S>(
     plan: &ContextPlanRecipe,
     source: &S,
     source_items: &BTreeMap<SourceCellId, ResponseItemEnvelope>,
+    audio_edits: &BTreeMap<SourceCellId, Option<ResponseItemEnvelope>>,
+    mut source_positions: Option<&mut BTreeMap<usize, SourceCellId>>,
     node_context_costs: &BTreeMap<NodeId, NodeContextCost>,
     node_prompt: &str,
 ) -> Result<PreparedCodexContextPlan, CodexContextPlanError>
@@ -44,9 +46,9 @@ where
     for cell in resolved.cells {
         let spine_owned = matches!(&cell.provenance, ContextCellProvenance::Projection(_));
         let mut anchor_items = Vec::new();
-        let mut item = match cell.provenance {
+        let mut item = match &cell.provenance {
             ContextCellProvenance::Source(source_id) => {
-                source_items.get(&source_id).cloned().ok_or_else(|| {
+                source_items.get(source_id).cloned().ok_or_else(|| {
                     CodexContextPlanError(format!(
                         "missing Codex source item for stable identity {source_id:?}"
                     ))
@@ -103,6 +105,18 @@ where
             }
         }
         items.extend(anchor_items);
+        if let ContextCellProvenance::Source(id) = cell.provenance {
+            // Audio checkpoints contain already-rendered inputs, including anchors.
+            if let Some(replacement) = audio_edits.get(&id) {
+                let Some(replacement) = replacement else {
+                    continue;
+                };
+                item = replacement.clone();
+            }
+            if let Some(positions) = source_positions.as_deref_mut() {
+                positions.insert(items.len(), id);
+            }
+        }
         items.push(item);
     }
     Ok(PreparedCodexContextPlan {

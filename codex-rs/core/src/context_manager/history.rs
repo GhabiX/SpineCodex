@@ -1033,6 +1033,22 @@ impl ContextManager {
         Arc::clone(&self.rejected_audio_file_ids)
     }
 
+    /// Spine rebuilds the projected items on append. Keep their identities and
+    /// sequence numbers, but take the rewrite generation and session-wide facts
+    /// (including accepted uploads) from the same live snapshot.
+    pub(crate) fn with_session_state(mut self, history: &Self) -> Self {
+        // Projected frames can outnumber the recorded inputs. Only actual
+        // inputs advance the watermark for a subsequent audio rejection.
+        self.sampling.clone_from(&history.sampling);
+        self.history_version = history.history_version;
+        self.reset_version = history.reset_version;
+        self.retained_context = Arc::clone(&history.retained_context);
+        self.rejected_audio_file_ids = history.rejected_audio_file_ids();
+        self.file_audio_durations = Arc::clone(&history.file_audio_durations);
+        self.world_state_baseline = history.world_state_baseline.clone();
+        self
+    }
+
     /// Restores durable rejection facts from a checkpoint and subsequent failed turns.
     pub(crate) fn restore_rejected_audio_file_ids(&mut self, rejected: BTreeSet<String>) {
         self.rejected_audio_file_ids = Arc::new(rejected);
@@ -1066,6 +1082,15 @@ impl ContextManager {
 
     pub(crate) fn checkpoint_sampling(&mut self, items: &mut [ResponseItemEnvelope]) {
         self.sampling.checkpoint(items);
+    }
+
+    /// Once a projected checkpoint is installed, its generated frames occupy
+    /// real history positions. Reserve their identities without marking delivery.
+    pub(crate) fn reserve_projected_sequences(&mut self, items: &[ResponseItemEnvelope]) {
+        self.sampling.last_sequence = items
+            .iter()
+            .filter_map(|item| item.metadata.as_ref()?.history_sequence)
+            .fold(self.sampling.last_sequence, u64::max);
     }
 
     // Estimate token usage using byte-based heuristics from the truncation helpers.

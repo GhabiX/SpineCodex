@@ -247,7 +247,7 @@ impl SessionState {
     pub(crate) fn clone_model_context(&self) -> ContextManager {
         self.spine_runtime
             .as_ref()
-            .map(SessionSpineRuntime::model_context)
+            .map(|spine| spine.model_context().with_session_state(&self.history))
             .unwrap_or_else(|| self.history.clone())
     }
 
