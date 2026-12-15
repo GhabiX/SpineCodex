@@ -1,4 +1,5 @@
 use super::*;
+use crate::app_event::SpineProjectionEvent;
 use codex_app_server_protocol::SpineTreeNode;
 use codex_app_server_protocol::SpineTreeNodeKind;
 use codex_app_server_protocol::SpineTreeNodeStatus;
@@ -256,4 +257,221 @@ async fn widget_replacement_preserves_feedback_generation_through_replay_and_old
     assert!(!app.spine_feedback_in_flight.contains_key(&thread_id));
     assert!(!app.chat_widget.is_spine_feedback_in_flight(thread_id));
     assert!(!app.chat_widget.no_modal_or_popup_active());
+}
+
+#[tokio::test]
+async fn stale_spine_feedback_completion_cannot_clear_new_generation() {
+    let mut app = make_test_app().await;
+    let thread_id = ThreadId::new();
+    let current_generation = 2;
+    app.spine_feedback_in_flight
+        .insert(thread_id, current_generation);
+    app.chat_widget
+        .set_spine_feedback_in_flight(thread_id, /*in_flight*/ true);
+    let draft = crate::bottom_pane::SpineFeedbackDraft {
+        thread_id,
+        note: "current draft".to_string(),
+        screenshots: Vec::new(),
+    };
+
+    app.handle_spine_feedback_submitted(
+        /*request_generation*/ 1,
+        draft,
+        Err("stale failure".to_string()),
+    )
+    .await;
+
+    assert_eq!(
+        app.spine_feedback_in_flight.get(&thread_id),
+        Some(&current_generation)
+    );
+    assert!(app.chat_widget.is_spine_feedback_in_flight(thread_id));
+}
+
+#[tokio::test]
+async fn feedback_request_generation_survives_thread_state_reset() {
+    let mut app = make_test_app().await;
+    app.next_spine_feedback_request_generation = 9;
+    let thread_id = ThreadId::new();
+    app.spine_feedback_in_flight.insert(thread_id, 8);
+    app.spine_feedback_latest_generation.insert(thread_id, 8);
+
+    app.reset_thread_event_state().await;
+
+    assert!(app.spine_feedback_in_flight.is_empty());
+    assert!(app.spine_feedback_latest_generation.is_empty());
+    assert_eq!(app.next_spine_feedback_request_generation, 9);
+}
+
+#[tokio::test]
+async fn stale_spine_feedback_delivery_cannot_restore_an_older_draft() {
+    let mut app = make_test_app().await;
+    let thread_id = ThreadId::new();
+    app.spine_feedback_latest_generation.insert(thread_id, 2);
+    let draft = crate::bottom_pane::SpineFeedbackDraft {
+        thread_id,
+        note: "older draft".to_string(),
+        screenshots: Vec::new(),
+    };
+
+    app.handle_feedback_thread_event(FeedbackThreadEvent::SpineFailure {
+        request_generation: 1,
+        draft: draft.clone(),
+        error: "stale failure".to_string(),
+    });
+    assert!(app.chat_widget.no_modal_or_popup_active());
+
+    app.handle_feedback_thread_event(FeedbackThreadEvent::SpineFailure {
+        request_generation: 2,
+        draft,
+        error: "current failure".to_string(),
+    });
+    assert!(!app.chat_widget.no_modal_or_popup_active());
+}
+
+#[tokio::test]
+async fn spine_feedback_guard_remains_until_failure_delivery() {
+    let mut app = make_test_app().await;
+    let thread_id = ThreadId::new();
+    let request_generation = 3;
+    app.spine_feedback_in_flight
+        .insert(thread_id, request_generation);
+    app.spine_feedback_latest_generation
+        .insert(thread_id, request_generation);
+    app.chat_widget
+        .set_spine_feedback_in_flight(thread_id, /*in_flight*/ true);
+    let draft = crate::bottom_pane::SpineFeedbackDraft {
+        thread_id,
+        note: "restore after delivery".to_string(),
+        screenshots: Vec::new(),
+    };
+
+    app.handle_spine_feedback_submitted(
+        request_generation,
+        draft.clone(),
+        Err("queued failure".to_string()),
+    )
+    .await;
+
+    assert_eq!(
+        app.spine_feedback_in_flight.get(&thread_id),
+        Some(&request_generation)
+    );
+    assert!(app.chat_widget.is_spine_feedback_in_flight(thread_id));
+
+    app.handle_feedback_thread_event(FeedbackThreadEvent::SpineFailure {
+        request_generation,
+        draft,
+        error: "queued failure".to_string(),
+    });
+
+    assert!(!app.spine_feedback_in_flight.contains_key(&thread_id));
+    assert!(!app.chat_widget.is_spine_feedback_in_flight(thread_id));
+    assert!(!app.chat_widget.no_modal_or_popup_active());
+}
+
+#[tokio::test]
+async fn spine_feedback_guard_remains_until_success_delivery() {
+    let mut app = make_test_app().await;
+    let thread_id = ThreadId::new();
+    let request_generation = 4;
+    app.spine_feedback_in_flight
+        .insert(thread_id, request_generation);
+    app.spine_feedback_latest_generation
+        .insert(thread_id, request_generation);
+    app.chat_widget
+        .set_spine_feedback_in_flight(thread_id, /*in_flight*/ true);
+    let draft = crate::bottom_pane::SpineFeedbackDraft {
+        thread_id,
+        note: String::new(),
+        screenshots: Vec::new(),
+    };
+
+    app.handle_spine_feedback_submitted(
+        request_generation,
+        draft,
+        Ok("0123456789abcdef0123456789abcdef".to_string()),
+    )
+    .await;
+
+    assert_eq!(
+        app.spine_feedback_in_flight.get(&thread_id),
+        Some(&request_generation)
+    );
+    assert!(app.chat_widget.is_spine_feedback_in_flight(thread_id));
+
+    app.handle_feedback_thread_event(FeedbackThreadEvent::SpineSuccess {
+        thread_id,
+        request_generation,
+        report_id: "0123456789abcdef0123456789abcdef".to_string(),
+    });
+
+    assert!(!app.spine_feedback_in_flight.contains_key(&thread_id));
+    assert!(!app.chat_widget.is_spine_feedback_in_flight(thread_id));
+}
+
+#[tokio::test]
+async fn spine_projection_fifo_is_independent_of_replay_buffer_capacity() -> Result<()> {
+    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
+    let thread_id = ThreadId::new();
+    app.primary_thread_id = Some(thread_id);
+    app.threads
+        .thread_event_channels
+        .insert(thread_id, ThreadEventChannel::new(/*capacity*/ 1));
+    app.bind_thread_view(Some(thread_id));
+    app.threads
+        .thread_event_channels
+        .get(&thread_id)
+        .unwrap()
+        .store
+        .lock()
+        .await
+        .push_notification(turn_started_notification(thread_id, "turn-1"));
+
+    app.enqueue_thread_notification(
+        thread_id,
+        ServerNotification::SpineSpawnProgressUpdated(SpineSpawnProgressUpdatedNotification {
+            thread_id: thread_id.to_string(),
+            turn_id: "turn-1".to_string(),
+            call_id: "spawn-1".to_string(),
+            tasks: Vec::new(),
+        }),
+    )
+    .await?;
+    app.enqueue_thread_notification(
+        thread_id,
+        turn_completed_notification(thread_id, "turn-1", TurnStatus::Failed),
+    )
+    .await?;
+    app.enqueue_thread_notification(
+        thread_id,
+        ServerNotification::ThreadReverted(ThreadRevertedNotification {
+            thread_id: thread_id.to_string(),
+        }),
+    )
+    .await?;
+
+    assert!(matches!(
+        app_event_rx.try_recv(),
+        Ok(AppEvent::ApplySpineProjection {
+            event: SpineProjectionEvent::SpawnProgressUpdated(_),
+            ..
+        })
+    ));
+    assert!(matches!(
+        app_event_rx.try_recv(),
+        Ok(AppEvent::ApplySpineProjection {
+            event: SpineProjectionEvent::ClearIncompleteOverlays { .. },
+            ..
+        })
+    ));
+    assert!(matches!(
+        app_event_rx.try_recv(),
+        Ok(AppEvent::ApplySpineProjection {
+            event: SpineProjectionEvent::Invalidate { .. },
+            ..
+        })
+    ));
+
+    Ok(())
 }

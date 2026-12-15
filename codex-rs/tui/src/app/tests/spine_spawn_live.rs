@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::session_lifecycle::ThreadAttachPresentation;
+use crate::app_event::SpineProjectionEvent;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_protocol::SpineTreeNode;
 use codex_app_server_protocol::SpineTreeNodeKind;
