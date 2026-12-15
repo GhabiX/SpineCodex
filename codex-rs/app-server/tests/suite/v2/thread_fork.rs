@@ -94,6 +94,7 @@ use core_test_support::responses;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
+use std::collections::BTreeMap;
 use tempfile::TempDir;
 use test_case::test_case;
 use tokio::time::timeout;
@@ -3087,7 +3088,10 @@ async fn fork_option_disables_mcp_servers(
     )?;
     MockResponsesConfig::new(&server.uri())
         .with_model("gpt-5.4")
-        .with_root_config(&format!("features.incremental_tools = {incremental_tools}"))
+        .with_features(&BTreeMap::from([(
+            Feature::IncrementalTools,
+            incremental_tools,
+        )]))
         .with_extra_config(&format!(
             "[mcp_servers.fixture]\nurl = \"{}/mcp\"\nrequired = true\n",
             mcp_server.uri()

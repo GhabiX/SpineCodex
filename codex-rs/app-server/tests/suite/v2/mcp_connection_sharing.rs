@@ -18,6 +18,7 @@ use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadUnsubscribeParams;
 use codex_app_server_protocol::ThreadUnsubscribeResponse;
 use codex_app_server_protocol::ThreadUnsubscribeStatus;
+use codex_features::Feature;
 use core_test_support::skip_if_remote;
 use core_test_support::stdio_server_bin;
 use pretty_assertions::assert_eq;
@@ -34,7 +35,7 @@ async fn stdio_sharing_follows_protocol_and_enablement_for_loaded_chats() -> Res
         let lease_log = codex_home.path().join("leases.jsonl");
         let command = toml::Value::String(stdio_server_bin()?);
         // Exercise both pool-driven protocol selection and modern connections without pooling.
-        let mut config = format!("[features]\nmcp_2026_07_28 = {modern_without_sharing}\n");
+        let mut config = String::new();
         for name in ["alpha", "beta"] {
             config.push_str(&format!(
                 "[mcp_servers.{name}]\ncommand = {command}\nenabled_tools = [\"echo\"]\n\
@@ -54,6 +55,10 @@ async fn stdio_sharing_follows_protocol_and_enablement_for_loaded_chats() -> Res
             }
         }
         MockResponsesConfig::new(&responses.uri())
+            .with_features(&BTreeMap::from([(
+                Feature::Mcp20260728,
+                modern_without_sharing,
+            )]))
             .with_root_config("thread_unload_delay_secs = 0")
             .with_extra_config(&config)
             .write(codex_home.path())?;
