@@ -1,10 +1,6 @@
 //! Reconstructs model context and preserves source runtime metadata across fork cutoffs.
 
 use std::io;
-use std::io::BufRead;
-use std::io::BufReader;
-use std::io::Seek;
-use std::io::SeekFrom;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -20,6 +16,7 @@ use codex_rollout::ScanOutcome;
 use super::LocalThreadStore;
 use super::read_thread;
 use super::rollout_lineage::RolloutLineage;
+use super::spine_history::load_complete_history_from_lineage;
 use super::thread_rollout_resolver;
 use crate::LoadThreadHistoryParams;
 use crate::StoredModelContext;
@@ -266,147 +263,6 @@ async fn scan_model_context_from_lineage(
             message: format!("failed to scan paginated model context lineage: {err}"),
         }),
     }
-}
-
-async fn load_complete_history_from_lineage(
-    lineage: RolloutLineage,
-    session_meta: SessionMetaLine,
-) -> ThreadStoreResult<Vec<RolloutItem>> {
-    let (stop, keep_running) = tokio::sync::oneshot::channel::<()>();
-    let result = tokio::task::spawn_blocking(move || {
-        load_complete_history_from_lineage_blocking(&lineage, session_meta, || stop.is_closed())
-    })
-    .await
-    .map_err(|err| ThreadStoreError::Internal {
-        message: format!("failed to join complete lineage scan: {err}"),
-    })?;
-    drop(keep_running);
-    result
-}
-
-fn load_complete_history_from_lineage_blocking(
-    lineage: &RolloutLineage,
-    session_meta: SessionMetaLine,
-    is_cancelled: impl Fn() -> bool,
-) -> ThreadStoreResult<Vec<RolloutItem>> {
-    let mut items = vec![RolloutItem::SessionMeta(Box::new(session_meta))];
-    for segment in lineage.segments() {
-        let mut file = lineage
-            .reads
-            .open(&segment.rollout_path, &is_cancelled)
-            .map_err(|err| ThreadStoreError::Internal {
-                message: format!(
-                    "failed to open complete lineage {}: {err}",
-                    segment.rollout_path.display()
-                ),
-            })?;
-        let end_byte_offset = match segment.end {
-            Some(end) => end.end_byte_offset,
-            None => file
-                .seek(SeekFrom::End(0))
-                .map_err(|err| ThreadStoreError::Internal {
-                    message: format!(
-                        "failed to read complete lineage metadata {}: {err}",
-                        segment.rollout_path.display()
-                    ),
-                })?,
-        };
-        file.rewind().map_err(|err| ThreadStoreError::Internal {
-            message: format!(
-                "failed to rewind complete lineage {}: {err}",
-                segment.rollout_path.display()
-            ),
-        })?;
-        let mut reader = BufReader::new(file);
-        let mut byte_offset = 0_u64;
-        let mut line = String::new();
-        while byte_offset < end_byte_offset {
-            let line_start_byte_offset = byte_offset;
-            line.clear();
-            let bytes_read =
-                reader
-                    .read_line(&mut line)
-                    .map_err(|err| ThreadStoreError::Internal {
-                        message: format!(
-                            "failed to read complete lineage {}: {err}",
-                            segment.rollout_path.display()
-                        ),
-                    })?;
-            if bytes_read == 0 {
-                return Err(ThreadStoreError::InvalidRequest {
-                    message: format!(
-                        "complete lineage cutoff exceeds rollout {}",
-                        segment.rollout_path.display()
-                    ),
-                });
-            }
-            byte_offset = byte_offset
-                .checked_add(
-                    u64::try_from(bytes_read).map_err(|_| ThreadStoreError::Internal {
-                        message: "complete lineage record length overflow".to_string(),
-                    })?,
-                )
-                .ok_or_else(|| ThreadStoreError::Internal {
-                    message: "complete lineage byte offset overflow".to_string(),
-                })?;
-            if byte_offset > end_byte_offset {
-                return Err(ThreadStoreError::InvalidRequest {
-                    message: format!(
-                        "complete lineage cutoff is not a record boundary in {}",
-                        segment.rollout_path.display()
-                    ),
-                });
-            }
-            if line.trim().is_empty() {
-                continue;
-            }
-            let record = match codex_rollout::parse_rollout_line(line.trim_end()) {
-                Ok(record) => record,
-                Err(err) => {
-                    tracing::warn!(
-                        rollout_path = %segment.rollout_path.display(),
-                        line_start_byte_offset,
-                        line_end_byte_offset = byte_offset,
-                        error = %err,
-                        "skipping rejected complete lineage record"
-                    );
-                    continue;
-                }
-            };
-            if matches!(&record.item, RolloutItem::SessionMeta(_)) {
-                continue;
-            }
-            match record.ordinal {
-                Some(ordinal) => {
-                    if ordinal < segment.start_ordinal() {
-                        continue;
-                    }
-                    if segment
-                        .end
-                        .is_some_and(|end| ordinal >= end.end_ordinal_exclusive)
-                    {
-                        return Err(ThreadStoreError::InvalidRequest {
-                            message: format!(
-                                "complete lineage ordinal exceeds inherited history in {}",
-                                segment.rollout_path.display()
-                            ),
-                        });
-                    }
-                }
-                None if segment.end.is_some() || segment.start_ordinal() > 1 => {
-                    return Err(ThreadStoreError::InvalidRequest {
-                        message: format!(
-                            "paginated complete lineage record in {} is missing an ordinal",
-                            segment.rollout_path.display()
-                        ),
-                    });
-                }
-                None => {}
-            }
-            items.push(record.item);
-        }
-    }
-    Ok(items)
 }
 
 fn scan_model_context_from_lineage_blocking(
