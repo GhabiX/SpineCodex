@@ -17,8 +17,8 @@ mod rollout_migration;
 // This lands before the reader PRs that consume the shared lineage resolver.
 #[allow(dead_code)]
 mod rollout_lineage;
-mod spine_history;
 mod search_threads;
+mod spine_history;
 mod thread_attachments;
 mod thread_history;
 mod thread_history_materialization;

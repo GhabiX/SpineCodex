@@ -7,10 +7,10 @@
 #[path = "multi_agents_history.rs"]
 mod history;
 mod spine_activity;
-pub(crate) use spine_activity::AgentActivityPreview;
-pub(crate) use spine_activity::AgentActivityTracker;
 pub(crate) use history::CollabHistoryCell;
 pub(crate) use history::tool_call_history_cell;
+pub(crate) use spine_activity::AgentActivityPreview;
+pub(crate) use spine_activity::AgentActivityTracker;
 
 use crate::history_cell::LabeledToolCell;
 use crate::history_cell::WebHyperlinkHistoryCell;

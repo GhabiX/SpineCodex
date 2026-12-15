@@ -66,8 +66,8 @@ use crate::tools::handlers::view_image_spec::ViewImageToolOptions;
 use crate::tools::hosted_spec::WebSearchToolOptions;
 use crate::tools::hosted_spec::create_web_search_tool;
 use crate::tools::multi_agent_tool::multi_agent_v2_handler;
-use crate::tools::registry::NativeReview;
 use crate::tools::registry::ModelVisibleToolOwner;
+use crate::tools::registry::NativeReview;
 use crate::tools::registry::RegisteredTool;
 use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
@@ -843,7 +843,10 @@ fn build_model_visible_specs(
     }
     base_specs.extend(hosted_specs);
 
-    let mcp_namespaces = registry.mcp_namespaces().map(|(_, namespace)| namespace).collect();
+    let mcp_namespaces = registry
+        .mcp_namespaces()
+        .map(|(_, namespace)| namespace)
+        .collect();
     let base_specs = merge_into_namespaces(base_specs, &mcp_namespaces);
     let mut spine_specs = merge_into_namespaces(spine_specs, &mcp_namespaces);
 

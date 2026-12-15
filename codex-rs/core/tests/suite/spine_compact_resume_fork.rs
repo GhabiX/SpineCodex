@@ -1,11 +1,11 @@
 use super::*;
-use pretty_assertions::assert_eq;
 use codex_protocol::protocol::SpineTreeUpdateEvent;
 use core_test_support::responses::ev_completed_with_tokens;
 use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_response_created;
 use core_test_support::test_codex::spine_test_codex;
 use core_test_support::wait_for_event_match;
+use pretty_assertions::assert_eq;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spine_snapshot_replays_after_compact_resume_and_fork() {

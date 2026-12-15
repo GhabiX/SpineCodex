@@ -920,7 +920,10 @@ impl StatusReport {
         let mut rendered = Vec::new();
         if !tabbed {
             let mut title = vec![indent.into()];
-            title.extend(crate::history_cell::codex_title(self.brand, CODEX_CLI_VERSION));
+            title.extend(crate::history_cell::codex_title(
+                self.brand,
+                CODEX_CLI_VERSION,
+            ));
             rendered = word_wrap_lines(
                 [Line::from(title)],
                 RtOptions::new(available_width).subsequent_indent(indent.into()),

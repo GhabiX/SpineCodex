@@ -2149,7 +2149,7 @@ enabled = false
             collaboration_mode: None,
             message_history: None,
             spine_feedback_enabled: Some(false),
-                network_proxy: None,
+            network_proxy: None,
             rollout_path: Some(PathBuf::new()),
         });
 

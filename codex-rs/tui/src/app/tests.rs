@@ -11284,7 +11284,7 @@ async fn backtrack_selection_preserves_selected_prompt_and_requests_branch() {
         collaboration_mode: None,
         message_history: None,
         spine_feedback_enabled: Some(false),
-            network_proxy: None,
+        network_proxy: None,
         rollout_path: Some(PathBuf::new()),
     });
 
@@ -13520,7 +13520,7 @@ async fn clear_only_ui_reset_preserves_chat_session_state() {
         collaboration_mode: None,
         message_history: None,
         spine_feedback_enabled: Some(false),
-            network_proxy: None,
+        network_proxy: None,
         rollout_path: Some(PathBuf::new()),
     });
     app.chat_widget
