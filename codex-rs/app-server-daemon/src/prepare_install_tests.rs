@@ -24,19 +24,23 @@ fn daemon(home: &std::path::Path) -> crate::Daemon {
     }
 }
 
+fn write_launcher(bin: &Path, version: &str) {
+    codex_utils_cargo_bin::write_executable(
+        bin,
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'codex {version}'; elif [ \"$2\" = --listen ] && [ \"$3\" = stdio:// ]; then read request; echo '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"userAgent\":\"codex_cli_rs/{version}\"}}}}'; cat >/dev/null; else exit 2; fi\n"
+        ),
+    )
+    .expect("codex executable");
+}
+
 fn package(root: &Path, version: &str) -> PathBuf {
     let target = super::platform_target().expect("target");
     for dir in ["bin", "codex-path", "codex-resources/nested"] {
         std::fs::create_dir_all(root.join(dir)).expect("package directory");
     }
     let bin = root.join("bin/codex");
-    codex_utils_cargo_bin::write_executable(
-        &bin,
-        &format!(
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'codex {version}'; elif [ \"$2\" = --listen ] && [ \"$3\" = stdio:// ]; then read request; echo '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"userAgent\":\"codex_cli_rs/{version}\"}}}}'; cat >/dev/null; else exit 2; fi\n"
-        ),
-    )
-    .expect("codex executable");
+    write_launcher(&bin, version);
     for file in ["bin/codex-code-mode-host", "codex-path/rg"] {
         codex_utils_cargo_bin::write_executable(&root.join(file), "runtime")
             .expect("executable helper");
@@ -186,8 +190,7 @@ async fn provisioned_macos_bundle_seeds_from_its_running_executable() {
     let temp = tempfile::TempDir::new().expect("temp");
     let source = temp.path().join("package");
     let launcher = package(&source, "0.1.0-internal-test.202609091200.1");
-    codex_utils_cargo_bin::write_executable(&launcher, "#!/bin/sh\necho codex 0.0.0\n")
-        .expect("launcher");
+    write_launcher(&launcher, "0.0.0");
     let bundle = source.join("CodexCLI.app/Contents/MacOS/codex");
     std::fs::create_dir_all(bundle.parent().expect("bundle parent")).expect("bundle dir");
     std::fs::write(&bundle, b"provisioned executable").expect("bundle executable");

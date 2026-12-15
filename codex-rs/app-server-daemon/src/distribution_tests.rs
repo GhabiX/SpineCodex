@@ -16,7 +16,9 @@ fn distribution_rejects_shared_state_before_loading_environment() {
 #[tokio::test]
 async fn lifecycle_commands_reject_before_resolving_shared_state() {
     for command in [
-        LifecycleCommand::Start,
+        LifecycleCommand::Start {
+            feature_overrides: BTreeMap::new(),
+        },
         LifecycleCommand::Restart {
             feature_overrides: BTreeMap::new(),
         },
