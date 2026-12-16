@@ -2,7 +2,7 @@
 
 `distribution.rs` separates the SpineCodex product identity from the upstream
 protocol identity. Product-facing output uses the independently pinned
-`PRODUCT_VERSION` (`0.6.0`); the upstream workspace/package version is not the
+`PRODUCT_VERSION` (`0.7.0`); the upstream workspace/package version is not the
 SpineCodex release version. Update this pin only when choosing a product release.
 Remote compatibility follows Codex `rust-v0.177.4`, commit
 `50c90d2e9294930c2a5ee77eb106498f1e2a096e`.
