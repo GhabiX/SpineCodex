@@ -1,11 +1,95 @@
 use super::*;
+use codex_history::ResponseItemEnvelope;
 use codex_protocol::protocol::SpineTreeUpdateEvent;
 use core_test_support::responses::ev_completed_with_tokens;
 use core_test_support::responses::ev_function_call_with_namespace;
+use core_test_support::responses::ev_reasoning_item;
 use core_test_support::responses::ev_response_created;
 use core_test_support::test_codex::spine_test_codex;
 use core_test_support::wait_for_event_match;
 use pretty_assertions::assert_eq;
+
+#[test_case::test_case(None; "reasoning only")]
+#[test_case::test_case(Some("commentary"); "commentary only")]
+#[test_case::test_case(Some("partial_answer"); "partial answer only")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recompact_after_restart_requires_a_fresh_summary(phase: Option<&str>) -> Result<()> {
+    const REJECTED_SUMMARY: &str = "SUMMARY_FROM_INTERRUPTED_COMPACTION";
+    const PROGRESS: &str = "STILL_WORKING_ON_THE_SUMMARY";
+    let unfinished = match phase {
+        Some(phase) => {
+            let mut event = ev_assistant_message("progress", PROGRESS);
+            event["item"]["phase"] = json!(phase);
+            event
+        }
+        None => ev_reasoning_item("reasoning-only", &["Summarizing"], &[]),
+    };
+    let server = MockServer::start().await;
+    let requests = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_assistant_message("original", FIRST_REPLY),
+                ev_completed("original-response"),
+            ]),
+            sse(vec![unfinished, ev_completed("summaryless-response")]),
+            sse(vec![ev_completed("follow-up-response")]),
+        ],
+    )
+    .await;
+    let (_home, config, manager, base) =
+        start_spine_test_conversation(&server, /*model*/ None).await;
+    user_turn(&base, "original conversation").await;
+    let rollout_path = fetch_conversation_path(&base);
+    shutdown_conversation(&base).await;
+
+    // Recover a rollout that ended after writing compaction output and before its checkpoint.
+    let output = ev_assistant_message("interrupted-summary", REJECTED_SUMMARY);
+    codex_rollout::append_rollout_item_to_path(
+        &rollout_path,
+        &RolloutItem::ResponseItem(ResponseItemEnvelope {
+            item: serde_json::from_value(output["item"].clone())?,
+            metadata: Some(CodexHarnessMetadata {
+                compaction_output: true,
+                ..Default::default()
+            }),
+        }),
+    )
+    .await?;
+    let resumed = resume_conversation(&manager, &config, rollout_path).await;
+    resumed.submit(Op::Compact).await?;
+    let mut saw_error = false;
+    wait_for_event(&resumed, |event| {
+        saw_error |= matches!(event, EventMsg::Error(_));
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    ThreadIdle::wait(&resumed).await;
+    user_turn(&resumed, "follow-up after compact").await;
+
+    let requests = requests.requests();
+    assert_eq!(requests.len(), 3);
+    for (phase, request) in [("compaction", &requests[1]), ("follow-up", &requests[2])] {
+        let input = request.body_json()["input"].to_string();
+        assert!(
+            !input.contains(REJECTED_SUMMARY),
+            "{phase} revived the interrupted compaction summary"
+        );
+        assert!(
+            !input.contains(PROGRESS),
+            "{phase} used progress text as the new summary"
+        );
+        assert!(
+            input.contains(FIRST_REPLY),
+            "{phase} lost the original assistant reply"
+        );
+    }
+    assert!(
+        saw_error,
+        "compaction without a summary must report an error"
+    );
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spine_snapshot_replays_after_compact_resume_and_fork() {

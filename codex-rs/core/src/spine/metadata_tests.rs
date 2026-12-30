@@ -1,17 +1,22 @@
 //! Native provider metadata belongs to the source item, not the reducer's text view.
 use super::*;
+use codex_history::CodexHarnessMetadata;
 use codex_history::CompactedItem;
 use codex_history::ResponseItemEnvelope;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
 
+fn assistant_answer() -> Value {
+    json!({
+        "type": "message", "role": "assistant",
+        "content": [{"type": "output_text", "text": "answer"}]
+    })
+}
+
 fn legacy_items() -> Vec<Value> {
     vec![
-        json!({
-            "type": "message", "role": "assistant",
-            "content": [{"type": "output_text", "text": "answer"}]
-        }),
+        assistant_answer(),
         json!({
             "type": "function_call", "name": "shell", "call_id": "function",
             "arguments": "{\"command\":\"pwd\"}"
@@ -205,6 +210,31 @@ fn canonical_metadata_survives_seed_and_post_start_cold_replay() {
         assert_eq!(installed.context.items, native);
         assert_cold_replay(&rollout, &native);
     }
+}
+
+#[test]
+fn raw_compaction_output_is_excluded_from_live_and_replayed_input() {
+    // Identical text can occur in a genuine answer and in a provisional summary.
+    let item: ResponseItem = serde_json::from_value(assistant_answer()).unwrap();
+    let rows = [(5, false), (6, true), (7, false)].map(|(sequence, compaction_output)| {
+        ResponseItemEnvelope {
+            item: item.clone(),
+            metadata: Some(CodexHarnessMetadata {
+                history_sequence: Some(sequence),
+                compaction_output,
+                ..Default::default()
+            }),
+        }
+    });
+    let expected = [rows[0].clone(), rows[2].clone()];
+    let mut live = coordinator();
+    let mut rollout = native_rollout(&rows);
+    assert_eq!(live.observe_response_items(&rows).unwrap().items, expected);
+    let attempt = live.begin_sampling().unwrap();
+    rollout.push(live.sampling_started_rollout_item(&attempt, &[]).unwrap());
+    let installed = finish_sampling(&mut live, attempt, &mut rollout);
+    assert_eq!(installed.context.items, expected);
+    assert_cold_replay(&rollout, &expected);
 }
 
 #[test]
