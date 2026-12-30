@@ -3,9 +3,10 @@
 - When a child branch closes, the default prompt guides the parent to use the
   returned results, check any gaps, and finish once the request is satisfied.
 - If local compaction stops before it saves a checkpoint, resuming a Spine
-  session keeps the original conversation and active branch. A retry needs a
-  fresh summary. An empty response or a progress update leaves the conversation
-  intact and reports a compaction error.
+  session keeps the original conversation and active branch. The uncommitted
+  output stays in the session log without using space in the model context.
+  A retry needs a fresh summary. An empty response or a progress update leaves
+  the conversation intact and reports a compaction error.
 
 This recovery applies to readable session histories. It does not repair
 damaged session files. The Codex compatibility version reported by
