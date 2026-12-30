@@ -320,9 +320,10 @@ async fn direct_spine_control_post_hook_failure_releases_next_ordinal() -> Resul
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn parent_resumes_with_child_results_instead_of_a_fresh_entry_cue() -> Result<()> {
+async fn parent_resumes_with_child_results_and_configured_node_prompt() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
+    const NODE_PROMPT: &str = "test parent node instructions";
     let server = responses::start_mock_server().await;
     let step = |id: &str, name: &str, args: Value| {
         responses::sse(vec![
@@ -346,6 +347,16 @@ async fn parent_resumes_with_child_results_instead_of_a_fresh_entry_cue() -> Res
     .await;
     let test = spine_test_codex()
         .with_model_info_override("gpt-5.4", |model| model.use_responses_lite = true)
+        .with_pre_build_hook(|home| {
+            let source = home.join("spine.toml");
+            std::fs::write(&source, format!("[prompt]\nnode = '{NODE_PROMPT}'\n"))
+                .expect("write node prompt");
+            std::fs::write(
+                home.join("config.toml"),
+                format!("spine_config_file = {}\n", json!(source)),
+            )
+            .expect("configure Spine prompt source");
+        })
         .build(&server)
         .await?;
     test.submit_turn("Fix billing and run both checks.").await?;
@@ -364,8 +375,7 @@ async fn parent_resumes_with_child_results_instead_of_a_fresh_entry_cue() -> Res
     assert!(resumed.message_input_texts("user").iter().any(|text| {
         text == "<spine_memory node_id=\"1.1.1\">\nBoth checks passed\n</spine_memory>"
     }));
-    assert!(!parent.contains("just entered"));
-    assert!(parent.contains("returned memory"));
+    assert!(parent.contains(NODE_PROMPT));
     Ok(())
 }
 
