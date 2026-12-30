@@ -12,8 +12,8 @@ use crate::SamplingFactSink;
 use crate::SamplingHandle;
 use crate::SamplingPlanner;
 use crate::SourceCellId;
+use crate::SourceInput;
 use crate::SourceSnapshot;
-use crate::SpineChar;
 use crate::SpineCompactBarrierV1;
 use crate::SpineConfig;
 use crate::SpineOperationFact;
@@ -97,14 +97,15 @@ impl SamplingRuntime {
         }
     }
 
-    pub fn observe_source<I>(&mut self, characters: I) -> Result<Vec<SourceCellId>, PlannerError>
+    pub fn observe_source<I>(&mut self, inputs: I) -> Result<Vec<SourceCellId>, PlannerError>
     where
-        I: IntoIterator<Item = SpineChar>,
+        I: IntoIterator,
+        I::Item: Into<SourceInput>,
     {
         if matches!(self.state, SamplingRuntimeState::Prepared { .. }) {
             return Err(PlannerError::SamplingCommitPendingInstall);
         }
-        self.planner.observe_source(characters)
+        self.planner.observe_source(inputs)
     }
 
     pub fn source_snapshot(&self) -> SourceSnapshot {

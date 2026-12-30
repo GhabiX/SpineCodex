@@ -8,6 +8,7 @@ use crate::SamplingAttemptId;
 use crate::SamplingCommit;
 use crate::SamplingCommitId;
 use crate::SamplingStarted;
+use crate::SourceInput;
 use crate::SourceLedger;
 use crate::SourceLedgerError;
 use crate::SpineChar;
@@ -44,9 +45,19 @@ pub use compact::SpineCompactBarrierV1;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplayInput {
     Source(SpineChar),
+    RawOnly(RawBoundary),
     Archive(SamplingArchiveRecord),
     Compact(SpineCompactBarrierV1),
     Usage(TokenUsageSample),
+}
+
+impl From<SourceInput> for ReplayInput {
+    fn from(input: SourceInput) -> Self {
+        match input {
+            SourceInput::Context(character) => Self::Source(character),
+            SourceInput::RawOnly(boundary) => Self::RawOnly(boundary),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -159,31 +170,24 @@ impl CanonicalReplayBuilder {
     where
         I: IntoIterator<Item = ReplayInput>,
     {
-        let mut pending_source = Vec::new();
         for item in input {
             match item {
-                ReplayInput::Source(character) => pending_source.push(character),
-                other => {
-                    if !pending_source.is_empty() {
-                        self.state
-                            .source
-                            .append(std::mem::take(&mut pending_source))
-                            .map_err(ReplayError::Source)?;
-                    }
-                    match other {
-                        ReplayInput::Archive(record) => self.state.apply_archive(record)?,
-                        ReplayInput::Compact(barrier) => self.state.apply_compact(barrier)?,
-                        ReplayInput::Usage(sample) => self.state.usage_samples.push(sample),
-                        ReplayInput::Source(_) => {}
-                    }
+                ReplayInput::Source(character) => {
+                    self.state
+                        .source
+                        .append_one(character.into())
+                        .map_err(ReplayError::Source)?;
                 }
+                ReplayInput::RawOnly(boundary) => {
+                    self.state
+                        .source
+                        .append_one(SourceInput::RawOnly(boundary))
+                        .map_err(ReplayError::Source)?;
+                }
+                ReplayInput::Archive(record) => self.state.apply_archive(record)?,
+                ReplayInput::Compact(barrier) => self.state.apply_compact(barrier)?,
+                ReplayInput::Usage(sample) => self.state.usage_samples.push(sample),
             }
-        }
-        if !pending_source.is_empty() {
-            self.state
-                .source
-                .append(pending_source)
-                .map_err(ReplayError::Source)?;
         }
         Ok(())
     }

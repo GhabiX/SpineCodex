@@ -160,3 +160,66 @@ fn incremental_canonical_replay_matches_prepare() {
     assert_eq!(cells.cells()[0].character(), user);
     assert_eq!(cells.cells()[1].character(), output);
 }
+
+#[test]
+fn raw_positions_preserve_source_ids_without_consuming_model_items() {
+    use spine_core::host::ContextPlanCell;
+    use spine_core::host::ContextPlanSource;
+    use spine_core::host::SourceInput;
+
+    let thread = ThreadNamespace::parse("host-raw-positions").unwrap();
+    let config = SpineConfig::v1().with_feature(Feature::Jit).unwrap();
+    let mut runtime =
+        SamplingRuntime::new(thread.clone(), ContextEpoch::ZERO, config.clone()).unwrap();
+    let visible = |n| SpineChar::Opaque {
+        boundary: RawBoundary(n),
+    };
+    let row = |n| SourceInput::Context(visible(n));
+    let raw = |n| SourceInput::RawOnly(RawBoundary(n));
+
+    let initial = runtime.observe_source([row(0), raw(1)]).unwrap();
+    let before = runtime.source_snapshot();
+    assert_eq!(before.last_boundary().unwrap().ordinal(), 1);
+    assert_eq!(before.resolve(&initial[1]), None);
+    assert_eq!(runtime.preview_context_plan().unwrap().cells.len(), 1);
+    let handle = runtime.begin_sampling().unwrap();
+    let start = runtime.sampling_started_record(&handle).unwrap();
+    let output = runtime
+        .observe_source([row(2), raw(3), row(4), raw(5)])
+        .unwrap();
+    let SamplingFinish::Prepared(commit) = runtime
+        .finish_sampling(handle, SamplingTerminal::Completed)
+        .unwrap()
+    else {
+        panic!("expected a prepared sampling");
+    };
+    assert_eq!(commit.durable_record().pre_boundary.ordinal(), 1);
+    assert_eq!(commit.durable_record().post_boundary.ordinal(), 5);
+    let expected = [initial[0].clone(), output[0].clone(), output[2].clone()].map(|source_id| {
+        ContextPlanCell::Source {
+            source_id,
+            labels: vec![],
+        }
+    });
+    assert_eq!(output[2].ordinal(), 4);
+    assert_eq!(commit.context_plan().cells, expected);
+    let record = SamplingArchiveRecord::SamplingCommit(commit.durable_record().clone());
+    runtime.install_prepared(commit).unwrap();
+    let replayed = CanonicalReplay::new(thread)
+        .unwrap()
+        .with_runtime_config(config)
+        .unwrap()
+        .prepare([
+            ReplayInput::Source(visible(0)),
+            raw(1).into(),
+            ReplayInput::Archive(start),
+            ReplayInput::Source(visible(2)),
+            raw(3).into(),
+            ReplayInput::Source(visible(4)),
+            raw(5).into(),
+            ReplayInput::Archive(record),
+        ])
+        .unwrap();
+    assert_eq!(replayed.live_plan.unwrap().cells, expected);
+    assert_eq!(&replayed.projection, runtime.projection());
+}

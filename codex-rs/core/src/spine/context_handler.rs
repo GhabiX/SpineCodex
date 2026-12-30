@@ -4,6 +4,7 @@ use codex_history::ResponseItemEnvelope;
 use codex_protocol::models::MessagePhase;
 use codex_protocol::models::ResponseItem;
 use spine_core::host::RawBoundary;
+use spine_core::host::SourceInput;
 use spine_core::host::SpineChar;
 
 /// A completed local compact can still contain only progress or reasoning.
@@ -19,10 +20,19 @@ pub(crate) fn local_compaction_summary(output: &[ResponseItem]) -> Option<String
     }))
 }
 
-pub(crate) fn response_item_to_char_and_source(
+pub(crate) fn response_item_to_source(
     item: &ResponseItemEnvelope,
     boundary: RawBoundary,
-) -> (SpineChar, ResponseItemEnvelope) {
+) -> (SourceInput, ResponseItemEnvelope) {
+    // Reserve the recorded position for old sampling, tool and audio references.
+    // Only a committed replacement history supplies the compacted context.
+    if item
+        .metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata.compaction_output)
+    {
+        return (SourceInput::RawOnly(boundary), item.clone());
+    }
     let mut source_item = item.clone();
     if let ResponseItem::Reasoning { content, .. } = &mut source_item.item
         && content.is_none()
@@ -37,5 +47,5 @@ pub(crate) fn response_item_to_char_and_source(
         }
         _ => SpineChar::Opaque { boundary },
     };
-    (character, source_item)
+    (SourceInput::Context(character), source_item)
 }

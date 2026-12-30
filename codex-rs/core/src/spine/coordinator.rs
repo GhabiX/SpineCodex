@@ -1,4 +1,4 @@
-use super::context_handler::response_item_to_char_and_source;
+use super::context_handler::response_item_to_source;
 use super::context_plan::CodexContextPlanError;
 use super::context_plan::PreparedCodexContextPlan;
 use super::context_plan::prepare_codex_context_plan;
@@ -141,22 +141,22 @@ impl CodexSpineCoordinator {
         items: &[ResponseItemEnvelope],
     ) -> Result<PreparedCodexContextPlan, CoordinatorError> {
         self.require_healthy()?;
-        let mut characters = Vec::with_capacity(items.len());
+        let mut inputs = Vec::with_capacity(items.len());
         let mut projected_items = Vec::with_capacity(items.len());
         for item in items {
             let boundary = RawBoundary(self.next_boundary);
             self.next_boundary = self.next_boundary.saturating_add(1);
-            let (character, projected) = response_item_to_char_and_source(item, boundary);
+            let (input, projected) = response_item_to_source(item, boundary);
             if let Some(seed) = &mut self.replay_seed {
                 seed.push(ReplaySeedItem::Source {
                     boundary: boundary.0,
                     item: RolloutItem::ResponseItem(item.clone()),
                 });
             }
-            characters.push(character);
+            inputs.push(input);
             projected_items.push(projected);
         }
-        let source_ids = self.runtime.observe_source(characters)?;
+        let source_ids = self.runtime.observe_source(inputs)?;
         self.source_items
             .extend(source_ids.into_iter().zip(projected_items));
         self.prepare_live_context(None)

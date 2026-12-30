@@ -136,6 +136,7 @@ pub mod host {
     pub use super::sampling_runtime::SamplingFinish;
     pub use super::sampling_runtime::SamplingRuntime;
     pub use super::sampling_runtime::SamplingTerminal;
+    pub use super::source_ledger::SourceInput;
     pub use super::source_ledger::SourceLedger;
     pub use super::status::ContextPressureProblem;
     pub use super::status::ContextWindowSample;

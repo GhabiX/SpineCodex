@@ -153,7 +153,7 @@ impl ContextPlanBuilder<'_> {
         let source_cells = cells[start..]
             .iter()
             .take_while(|cell| cell.boundary.ordinal() <= span.end.0)
-            .filter(|cell| !self.used_source.contains(&cell.id))
+            .filter(|cell| cell.in_context() && !self.used_source.contains(&cell.id))
             .cloned()
             .collect::<Vec<_>>();
         if source_cells.is_empty() {

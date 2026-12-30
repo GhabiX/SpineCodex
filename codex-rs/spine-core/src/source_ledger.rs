@@ -11,6 +11,20 @@ use crate::context_plan::ContextPlanSource;
 use serde::Serialize;
 use thiserror::Error;
 
+/// A host can persist a row without admitting it to the model context.
+/// Both kinds occupy the same stable source coordinates across live and replay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SourceInput {
+    Context(SpineChar),
+    RawOnly(RawBoundary),
+}
+
+impl From<SpineChar> for SourceInput {
+    fn from(character: SpineChar) -> Self {
+        Self::Context(character)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceLedger {
     thread: ThreadNamespace,
@@ -32,7 +46,8 @@ pub struct SourceCell {
     pub id: SourceCellId,
     pub boundary: BoundaryId,
     pub payload: SourceCellPayload,
-    pub item: ContextItem,
+    /// A raw-only position has no model item and cannot resolve in a context plan.
+    pub item: Option<ContextItem>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -92,13 +107,14 @@ impl SourceLedger {
         }
     }
 
-    pub fn append<I>(&mut self, characters: I) -> Result<Vec<SourceCellId>, SourceLedgerError>
+    pub fn append<I>(&mut self, inputs: I) -> Result<Vec<SourceCellId>, SourceLedgerError>
     where
-        I: IntoIterator<Item = SpineChar>,
+        I: IntoIterator,
+        I::Item: Into<SourceInput>,
     {
         let mut inserted = Vec::new();
-        for character in characters {
-            inserted.push(self.append_one(character)?);
+        for input in inputs {
+            inserted.push(self.append_one(input.into())?);
         }
         Ok(inserted)
     }
@@ -157,8 +173,18 @@ impl SourceLedger {
         )
     }
 
-    fn append_one(&mut self, character: SpineChar) -> Result<SourceCellId, SourceLedgerError> {
-        let raw_boundary = character.boundary();
+    pub(crate) fn append_one(
+        &mut self,
+        input: SourceInput,
+    ) -> Result<SourceCellId, SourceLedgerError> {
+        let (raw_boundary, payload, item) = match input {
+            SourceInput::Context(character) => {
+                let boundary = character.boundary();
+                let (payload, item) = source_parts(character);
+                (boundary, payload, Some(item))
+            }
+            SourceInput::RawOnly(boundary) => (boundary, SourceCellPayload::Opaque, None),
+        };
         if let Some(previous) = self.last_raw_boundary
             && raw_boundary <= previous
         {
@@ -169,7 +195,6 @@ impl SourceLedger {
         }
         let id = SourceCellId::new(self.thread.clone(), self.epoch, self.next_ordinal);
         let boundary = BoundaryId::new(self.thread.clone(), self.epoch, raw_boundary.0);
-        let (payload, item) = source_parts(character);
         self.cells.push(SourceCell {
             id: id.clone(),
             boundary,
@@ -213,6 +238,10 @@ impl SourceSnapshot {
 }
 
 impl SourceCell {
+    pub(crate) fn in_context(&self) -> bool {
+        self.item.is_some()
+    }
+
     pub fn character(&self) -> SpineChar {
         let boundary = RawBoundary(self.boundary.ordinal());
         match &self.payload {
@@ -239,7 +268,7 @@ impl ContextPlanSource for SourceSnapshot {
         self.cells
             .iter()
             .find(|cell| &cell.id == source_id)
-            .map(|cell| &cell.item)
+            .and_then(|cell| cell.item.as_ref())
     }
 }
 

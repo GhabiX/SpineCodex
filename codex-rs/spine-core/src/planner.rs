@@ -13,6 +13,7 @@ use crate::SamplingHandle;
 use crate::SamplingStarted;
 use crate::SealedSampling;
 use crate::SourceCellId;
+use crate::SourceInput;
 use crate::SourceLedger;
 use crate::SourceSnapshot;
 use crate::SpineChar;
@@ -28,7 +29,7 @@ use crate::pressure::InputPressureState;
 use crate::sampling_delta::FactBindingMode;
 use crate::sampling_delta::SamplingDelta;
 use crate::sampling_delta::SamplingDeltaError;
-use crate::sampling_delta::preview_source_delta;
+use crate::sampling_delta::apply_source_cells;
 use crate::sampling_delta::reduce_compact_delta;
 use crate::sampling_delta::reduce_sampling_delta;
 
@@ -85,11 +86,12 @@ impl SamplingPlanner {
         })
     }
 
-    pub fn observe_source<I>(&mut self, characters: I) -> Result<Vec<SourceCellId>, PlannerError>
+    pub fn observe_source<I>(&mut self, inputs: I) -> Result<Vec<SourceCellId>, PlannerError>
     where
-        I: IntoIterator<Item = SpineChar>,
+        I: IntoIterator,
+        I::Item: Into<SourceInput>,
     {
-        self.source.append(characters).map_err(PlannerError::Source)
+        self.source.append(inputs).map_err(PlannerError::Source)
     }
 
     pub fn source_snapshot(&self) -> SourceSnapshot {
@@ -106,9 +108,8 @@ impl SamplingPlanner {
         let mut parser = self.parser.clone();
         let mut compiler = self.compiler.clone();
         if self.committed_source_cells < snapshot.cells().len() {
-            preview_source_delta(
-                &snapshot,
-                self.committed_source_cells,
+            apply_source_cells(
+                &snapshot.cells()[self.committed_source_cells..],
                 &mut parser,
                 &mut compiler,
             )

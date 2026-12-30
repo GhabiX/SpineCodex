@@ -48,20 +48,11 @@ where
         let mut anchor_items = Vec::new();
         let mut item = match &cell.provenance {
             ContextCellProvenance::Source(source_id) => {
-                let source = source_items.get(source_id).ok_or_else(|| {
+                source_items.get(source_id).cloned().ok_or_else(|| {
                     CodexContextPlanError(format!(
                         "missing Codex source item for stable identity {source_id:?}"
                     ))
-                })?;
-                // Keep raw output in the source ledger. Only the checkpoint publishes a summary.
-                if source
-                    .metadata
-                    .as_ref()
-                    .is_some_and(|metadata| metadata.compaction_output)
-                {
-                    continue;
-                }
-                source.clone()
+                })?
             }
             ContextCellProvenance::Projection(_) => materialize_context(
                 std::slice::from_ref(&cell.item),

@@ -4,6 +4,7 @@ use crate::ExecutionId;
 use crate::RawBoundary;
 use crate::RawSpan;
 use crate::RolloutEvent;
+use crate::SourceCell;
 use crate::SourceSnapshot;
 use crate::SpineCharParser;
 use crate::SpineCompactBarrierV1;
@@ -35,14 +36,14 @@ pub(crate) struct SamplingDelta<'a> {
     pub(crate) binding_mode: FactBindingMode<'a>,
 }
 
-/// Projects source observed so far without closing the active sampling boundary.
-pub(crate) fn preview_source_delta(
-    snapshot: &SourceSnapshot,
-    committed_source_cells: usize,
+/// Feed only admitted characters to the parser, both when previewing the
+/// source tail and when committing the inputs preceding a sampling.
+pub(crate) fn apply_source_cells(
+    cells: &[SourceCell],
     parser: &mut SpineCharParser,
     compiler: &mut SpineCompiler,
 ) -> Result<(), SamplingDeltaError> {
-    for cell in &snapshot.cells()[committed_source_cells..] {
+    for cell in cells.iter().filter(|cell| cell.in_context()) {
         let step = parser
             .eat(cell.character())
             .map_err(SamplingDeltaError::Parse)?;
@@ -94,16 +95,7 @@ pub(crate) fn reduce_sampling_delta(
 
     let sampling_start =
         source_tail.partition_point(|cell| cell.boundary.ordinal() <= pre_boundary.0);
-    for cell in &source_tail[..sampling_start] {
-        let step = parser
-            .eat(cell.character())
-            .map_err(SamplingDeltaError::Parse)?;
-        for event in step.events() {
-            compiler
-                .eat_source(event.clone())
-                .map_err(SamplingDeltaError::Compile)?;
-        }
-    }
+    apply_source_cells(&source_tail[..sampling_start], parser, compiler)?;
     for event in parser
         .finish_sampling(pre_boundary)
         .map_err(SamplingDeltaError::Parse)?
@@ -114,7 +106,15 @@ pub(crate) fn reduce_sampling_delta(
     }
 
     let sampling_source = &source_tail[sampling_start..];
-    for cell in sampling_source {
+    let mut context_span = None;
+    for cell in sampling_source.iter().filter(|cell| cell.in_context()) {
+        let boundary = RawBoundary(cell.boundary.ordinal());
+        context_span
+            .get_or_insert(RawSpan {
+                start: boundary,
+                end: boundary,
+            })
+            .end = boundary;
         let step = parser
             .eat(cell.character())
             .map_err(SamplingDeltaError::Parse)?;
@@ -131,7 +131,7 @@ pub(crate) fn reduce_sampling_delta(
 
     // Native tool items are opaque. Every explicit Spine fact is bound to the
     // complete source block observed during this sampling.
-    if let Some(first) = sampling_source.first() {
+    if let (Some(first), Some(span)) = (sampling_source.first(), context_span) {
         let start = first.id.clone();
         let end = snapshot
             .source_at_raw_boundary(post_boundary)
@@ -154,13 +154,6 @@ pub(crate) fn reduce_sampling_delta(
                 end: end.clone(),
             });
         }
-    }
-
-    if let Some(first) = sampling_source.first() {
-        let span = RawSpan {
-            start: RawBoundary(first.boundary.ordinal()),
-            end: post_boundary,
-        };
         let fact_refs = facts.iter().collect::<Vec<_>>();
         compiler
             .eat_sampling(span, retained_bytes, &fact_refs, open_input_tokens)

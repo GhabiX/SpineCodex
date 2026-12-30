@@ -227,14 +227,36 @@ fn raw_compaction_output_is_excluded_from_live_and_replayed_input() {
         }
     });
     let expected = [rows[0].clone(), rows[2].clone()];
-    let mut live = coordinator();
-    let mut rollout = native_rollout(&rows);
-    assert_eq!(live.observe_response_items(&rows).unwrap().items, expected);
-    let attempt = live.begin_sampling().unwrap();
-    rollout.push(live.sampling_started_rollout_item(&attempt, &[]).unwrap());
-    let installed = finish_sampling(&mut live, attempt, &mut rollout);
-    assert_eq!(installed.context.items, expected);
-    assert_cold_replay(&rollout, &expected);
+    // Cover both initialization from a native history and a failed compact
+    // between two canonical samplings. The raw ordinal of the last answer is 2.
+    for in_seed in [true, false] {
+        let mut live = coordinator();
+        let mut rollout = Vec::new();
+        if !in_seed {
+            live.observe_response_items(&rows[..1]).unwrap();
+            rollout.extend(native_rollout(&rows[..1]));
+            let attempt = live.begin_sampling().unwrap();
+            rollout.push(live.sampling_started_rollout_item(&attempt, &[]).unwrap());
+            finish_sampling(&mut live, attempt, &mut rollout);
+        }
+        let tail = if in_seed { &rows[..] } else { &rows[1..] };
+        rollout.extend(native_rollout(tail));
+        assert_eq!(live.observe_response_items(tail).unwrap().items, expected);
+        let snapshot = live.runtime.source_snapshot();
+        assert_eq!(snapshot.cells().len(), 3);
+        assert_eq!(snapshot.cells()[2].id.ordinal(), 2);
+        assert_eq!(live.runtime.preview_context_plan().unwrap().cells.len(), 2);
+        let attempt = live.begin_sampling().unwrap();
+        rollout.push(live.sampling_started_rollout_item(&attempt, &[]).unwrap());
+        let installed = finish_sampling(&mut live, attempt, &mut rollout);
+        assert_eq!(installed.context.items, expected);
+        let projected = [0, 2].map(|i| ContextItem::Message {
+            message: message_from_response_item(i, &rows[i]),
+            user_anchor: None,
+        });
+        assert_eq!(installed.projection.visible_context, projected);
+        assert_cold_replay(&rollout, &expected);
+    }
 }
 
 #[test]

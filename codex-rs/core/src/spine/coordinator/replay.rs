@@ -1,4 +1,4 @@
-use super::super::context_handler::response_item_to_char_and_source;
+use super::super::context_handler::response_item_to_source;
 use super::*;
 
 impl CodexSpineCoordinator {
@@ -39,9 +39,9 @@ impl CodexSpineCoordinator {
                 match item {
                     ReplaySeedItem::Source { boundary, item } => {
                         let item = super::archive::seed_response_item(item)?;
-                        let (character, projected) =
-                            response_item_to_char_and_source(&item, RawBoundary(boundary));
-                        inputs.push(ReplayInput::Source(character));
+                        let (input, projected) =
+                            response_item_to_source(&item, RawBoundary(boundary));
+                        inputs.push(input.into());
                         projected_source_items.push(projected);
                         next_boundary = boundary.saturating_add(1);
                     }
@@ -93,10 +93,10 @@ impl CodexSpineCoordinator {
             };
             if let Some(item) = source {
                 let boundary = RawBoundary(next_boundary);
-                let (character, projected) = response_item_to_char_and_source(&item, boundary);
+                let (input, projected) = response_item_to_source(&item, boundary);
                 projected_source_items.push(projected);
                 next_boundary = boundary.0.saturating_add(1);
-                inputs.push(ReplayInput::Source(character));
+                inputs.push(input.into());
                 continue;
             }
             match item {
