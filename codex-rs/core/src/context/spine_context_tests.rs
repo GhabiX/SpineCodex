@@ -11,7 +11,12 @@ fn typed_fragments_own_exact_rendering() {
         "Node guidance.",
     )
     .unwrap();
-    let memory = SpineMemoryFragment::new(&NodeId::root_epoch(1), "finished").unwrap();
+    let memory = SpineMemoryFragment::new(
+        &NodeId::root_epoch(1).child(1),
+        Some("say \"a < b\"\n & <stop>"),
+        "finished",
+    )
+    .unwrap();
     let opened = SpineNodeFragment::new(
         &NodeId::root_epoch(1).child(1),
         "child <scope>",
@@ -27,7 +32,7 @@ fn typed_fragments_own_exact_rendering() {
     );
     assert_eq!(
         memory.render().into_text().expect("Spine fragment is text"),
-        "<spine_memory node_id=\"1\">\nfinished\n</spine_memory>"
+        "<spine_memory node_id=\"1.1\" goal=\"say &quot;a &lt; b&quot; &amp; &lt;stop&gt;\">\nfinished\n</spine_memory>"
     );
     assert_eq!(
         opened.render().into_text().expect("Spine fragment is text"),
@@ -68,11 +73,13 @@ fn typed_node_fragment_is_stable_across_token_accounting_updates() {
 fn final_rendered_fragment_has_a_hard_byte_limit() {
     let accepted = SpineMemoryFragment::new(
         &NodeId::root_epoch(1),
+        /*goal*/ None,
         &"x".repeat(MAX_SPINE_FRAGMENT_BYTES - 64),
     )
     .unwrap();
     let result = SpineMemoryFragment::new(
         &NodeId::root_epoch(1),
+        /*goal*/ None,
         &"x".repeat(MAX_SPINE_FRAGMENT_BYTES),
     );
 
@@ -85,6 +92,57 @@ fn final_rendered_fragment_has_a_hard_byte_limit() {
             <= MAX_SPINE_FRAGMENT_BYTES
     );
     assert!(result.is_err());
+}
+
+#[test]
+fn a_goal_never_makes_a_fitting_memory_fail() {
+    let node = NodeId::root_epoch(1).child(1);
+    let goal = "\"goal\" ".repeat(60);
+    let text = |memory: &str| {
+        SpineMemoryFragment::new(&node, Some(&goal), memory)
+            .unwrap()
+            .render()
+            .into_text()
+            .unwrap()
+    };
+    // Over the fragment limit with a goal, and over the JSON limit with a goal.
+    for memory in [
+        "x".repeat(MAX_SPINE_FRAGMENT_BYTES - 64),
+        "\"".repeat((MAX_SPINE_MODEL_ITEM_WIRE_BYTES - 300) / 2),
+    ] {
+        assert_eq!(
+            text(&memory),
+            format!("<spine_memory node_id=\"1.1\">\n{memory}\n</spine_memory>")
+        );
+    }
+    let short = text("done");
+    assert!(short.starts_with("<spine_memory node_id=\"1.1\" goal=\"&quot;goal&quot; "));
+    assert!(short.contains("…\">\ndone\n"));
+}
+
+#[test]
+fn memory_is_a_developer_message_that_compaction_can_recognize() {
+    let memory: ResponseItem = ContextualUserFragment::into(
+        SpineMemoryFragment::new(&NodeId::root_epoch(1).child(1), Some("goal"), "done").unwrap(),
+    );
+    assert!(matches!(&memory, ResponseItem::Message { role, .. } if role == "developer"));
+    assert!(is_spine_memory_message(&memory));
+    let mut from_user = memory.clone();
+    if let ResponseItem::Message { role, .. } = &mut from_user {
+        *role = "user".to_string();
+    }
+    assert!(!is_spine_memory_message(&from_user));
+    let node: ResponseItem = ContextualUserFragment::into(
+        SpineNodeFragment::new(
+            &NodeId::root_epoch(1).child(1),
+            "goal",
+            NodeStatus::Opened,
+            NodeContextCost::Unavailable,
+            "",
+        )
+        .unwrap(),
+    );
+    assert!(!is_spine_memory_message(&node));
 }
 
 #[test]

@@ -133,6 +133,7 @@ pub(crate) use spine_context::SpineMultiAgentModeInstructions;
 pub(crate) use spine_context::SpineNodeFragment;
 pub(crate) use spine_context::SpineSpawnEvidenceFragment;
 pub(crate) use spine_context::SpineUserAnchor;
+pub(crate) use spine_context::is_spine_memory_message;
 pub(crate) use spine_context::spine_model_item_wire_bytes;
 pub(crate) use spine_context::validate_spine_model_item;
 pub(crate) use subagent_notification::SubagentNotification;

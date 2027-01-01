@@ -1,3 +1,4 @@
+use super::NodeLabels;
 use super::materialize_context;
 use super::memory_projection::SpinetreeUserMessageProjectionEntry;
 use super::message_from_response_item;
@@ -14,8 +15,6 @@ use spine_core::host::ContextCellProvenance;
 use spine_core::host::ContextLabel;
 use spine_core::host::ContextPlanRecipe;
 use spine_core::host::ContextPlanSource;
-use spine_core::host::NodeContextCost;
-use spine_core::host::NodeId;
 use spine_core::host::SourceCellId;
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -32,7 +31,7 @@ pub(crate) fn prepare_codex_context_plan<S>(
     source_items: &BTreeMap<SourceCellId, ResponseItemEnvelope>,
     audio_edits: &BTreeMap<SourceCellId, Option<ResponseItemEnvelope>>,
     mut source_positions: Option<&mut BTreeMap<usize, SourceCellId>>,
-    node_context_costs: &BTreeMap<NodeId, NodeContextCost>,
+    nodes: &NodeLabels,
     node_prompt: &str,
 ) -> Result<PreparedCodexContextPlan, CodexContextPlanError>
 where
@@ -58,7 +57,7 @@ where
                 std::slice::from_ref(&cell.item),
                 &[],
                 None,
-                node_context_costs,
+                nodes,
                 node_prompt,
             )
             .map_err(CodexContextPlanError)?

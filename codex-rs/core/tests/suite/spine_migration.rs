@@ -406,7 +406,7 @@ fn unique_message_position(input: &[Value], marker: &str) -> usize {
 
 fn memory_position(input: &[Value], node_id: &str, marker: &str) -> usize {
     let position = unique_message_position(input, marker);
-    let tag = format!("<spine_memory node_id=\"{node_id}\">");
+    let tag = format!("<spine_memory node_id=\"{node_id}\" goal=\"");
     assert!(
         provider_message_texts(input)
             .nth(position)

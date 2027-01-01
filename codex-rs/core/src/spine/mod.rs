@@ -329,11 +329,36 @@ fn content_text(item: &ContentItem) -> Option<String> {
     }
 }
 
+/// What rendering needs to know about nodes beyond the context items themselves.
+#[derive(Default)]
+pub(crate) struct NodeLabels {
+    pub(crate) context_costs: BTreeMap<spine_core::host::NodeId, spine_core::host::NodeContextCost>,
+    pub(crate) goals: BTreeMap<spine_core::host::NodeId, String>,
+}
+
+impl NodeLabels {
+    /// Memory slots carry no goal, so it comes from the tree they belong to.
+    pub(crate) fn new(
+        projection: &SpineProjection,
+        context_costs: BTreeMap<spine_core::host::NodeId, spine_core::host::NodeContextCost>,
+    ) -> Self {
+        let goals = projection
+            .nodes
+            .iter()
+            .filter_map(|node| Some((node.id.clone(), node.summary.clone()?)))
+            .collect();
+        Self {
+            context_costs,
+            goals,
+        }
+    }
+}
+
 fn materialize_context(
     context: &[ContextItem],
     source: &[(usize, &RolloutItem)],
     host_history: Option<&ContextManager>,
-    node_context_costs: &BTreeMap<spine_core::host::NodeId, spine_core::host::NodeContextCost>,
+    nodes: &NodeLabels,
     node_prompt: &str,
 ) -> Result<Vec<ResponseItem>, String> {
     let mut materialized = Vec::new();
@@ -372,7 +397,8 @@ fn materialize_context(
                 node_id,
                 summary,
                 *status,
-                node_context_costs
+                nodes
+                    .context_costs
                     .get(node_id)
                     .copied()
                     .unwrap_or(spine_core::host::NodeContextCost::Unavailable),
@@ -402,7 +428,9 @@ fn materialize_context(
                 MemorySlot::Summary {
                     owner_node, body, ..
                 } => materialized.push(ContextualUserFragment::into(SpineMemoryFragment::new(
-                    owner_node, body,
+                    owner_node,
+                    nodes.goals.get(owner_node).map(String::as_str),
+                    body,
                 )?)),
                 MemorySlot::SpawnEvidence {
                     owner_node,

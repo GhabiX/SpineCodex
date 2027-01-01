@@ -667,10 +667,19 @@ fn compacted_user_message<'a>(
     item: &'a ResponseItem,
     harness_metadata: Option<&'a CodexHarnessMetadata>,
 ) -> Option<CompactedUserMessage<'a>> {
-    let Some(TurnItem::UserMessage(user)) = crate::event_mapping::parse_turn_item(item) else {
-        return None;
+    let message = match item {
+        // Memory of closed nodes shares the user-message budget.
+        ResponseItem::Message { content, .. } if crate::context::is_spine_memory_message(item) => {
+            content_items_to_text(content)?
+        }
+        _ => {
+            let Some(TurnItem::UserMessage(user)) = crate::event_mapping::parse_turn_item(item)
+            else {
+                return None;
+            };
+            user.message()
+        }
     };
-    let message = user.message();
     if is_summary_message(&message) {
         return None;
     }
@@ -798,6 +807,7 @@ fn build_compacted_history_with_limit(
             let tokens = approx_token_count(&message.message);
             let ResponseItem::Message {
                 id,
+                role,
                 content,
                 internal_chat_message_metadata_passthrough,
                 ..
@@ -822,7 +832,7 @@ fn build_compacted_history_with_limit(
                 status: None,
                 encrypted_content: None,
                 id: id.clone(),
-                role: "user".to_owned(),
+                role: role.clone(),
                 content: if preserve_content {
                     content.clone()
                 } else {

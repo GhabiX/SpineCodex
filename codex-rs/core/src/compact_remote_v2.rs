@@ -714,6 +714,7 @@ fn is_retained_for_remote_compaction_v2(
             crate::event_mapping::parse_turn_item(item),
             Some(TurnItem::UserMessage(_) | TurnItem::HookPrompt(_))
         ),
+        "developer" => crate::context::is_spine_memory_message(item),
         _ => false,
     }
 }
@@ -1205,6 +1206,36 @@ mod tests {
             raw(history),
             vec![message("user", "user", /*phase*/ None), hook, output]
         );
+    }
+
+    #[test]
+    fn build_v2_compacted_history_keeps_closed_spine_memory() {
+        let text = "<spine_memory node_id=\"1.1\" goal=\"check\">\nchecked\n</spine_memory>";
+        let output = ResponseItem::Compaction {
+            id: None,
+            encrypted_content: "new".to_string(),
+            internal_chat_message_metadata_passthrough: None,
+        };
+        // Sessions compacted by older versions still carry it as a user message.
+        for role in ["developer", "user"] {
+            let memory = message(role, text, /*phase*/ None);
+            let input = vec![
+                message("user", "request", /*phase*/ None),
+                message("developer", "other developer text", /*phase*/ None),
+                memory.clone(),
+            ];
+
+            let (history, _) = build_without_metadata(input, output.clone());
+
+            assert_eq!(
+                raw(history),
+                vec![
+                    message("user", "request", /*phase*/ None),
+                    memory,
+                    output.clone()
+                ]
+            );
+        }
     }
 
     #[test]

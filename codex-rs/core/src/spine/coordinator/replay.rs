@@ -83,6 +83,14 @@ impl CodexSpineCoordinator {
         } else {
             0
         };
+        // The sampling that has started but not committed, and its first source.
+        let mut open_sampling = None;
+        let withdraw_unsaved = |items: &mut [ResponseItemEnvelope]| {
+            let mut unsaved = super::unsaved::UnsavedReceipts::default();
+            for item in items {
+                unsaved.withdraw(&mut item.item);
+            }
+        };
         for (_, item) in &effective[start_index..] {
             let source = match item {
                 RolloutItem::ResponseItem(item) => Some(item.clone()),
@@ -111,9 +119,19 @@ impl CodexSpineCoordinator {
                     })?;
                     replay_record_thread = match &record {
                         SamplingArchiveRecord::SamplingStarted(started) => {
+                            if let Some((attempt, start)) = &open_sampling
+                                && *attempt != started.attempt_id
+                            {
+                                withdraw_unsaved(&mut projected_source_items[*start..]);
+                                open_sampling = None;
+                            }
+                            open_sampling.get_or_insert_with(|| {
+                                (started.attempt_id.clone(), projected_source_items.len())
+                            });
                             started.attempt_id.thread().clone()
                         }
                         SamplingArchiveRecord::SamplingCommit(commit) => {
+                            open_sampling = None;
                             commit.commit_id.thread().clone()
                         }
                     };
@@ -137,6 +155,7 @@ impl CodexSpineCoordinator {
                         continue;
                     }
                     audio_edits.clear();
+                    open_sampling = None;
                     let boundary = RawBoundary(next_boundary);
                     let replacement_items =
                         compacted.replacement_history.clone().unwrap_or_else(|| {
@@ -217,6 +236,10 @@ impl CodexSpineCoordinator {
             }
         }
 
+        if let Some((_, start)) = open_sampling {
+            withdraw_unsaved(&mut projected_source_items[start..]);
+        }
+
         let prepared = CanonicalReplay::new(replay_thread)
             .map_err(|error| CoordinatorError::Replay(error.to_string()))?
             .with_runtime_config(self.runtime_config.clone())
@@ -257,14 +280,17 @@ impl CodexSpineCoordinator {
         };
         let context = match live_plan {
             Some(plan) => {
-                let node_context_costs = runtime.node_context_costs(&context_window_samples);
+                let nodes = NodeLabels::new(
+                    runtime.projection(),
+                    runtime.node_context_costs(&context_window_samples),
+                );
                 prepare_codex_context_plan(
                     &plan,
                     &runtime.source_snapshot(),
                     &source_items,
                     &bind_audio_edits(&runtime),
                     None,
-                    &node_context_costs,
+                    &nodes,
                     &self.node_prompt,
                 )?
             }

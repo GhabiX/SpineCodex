@@ -297,13 +297,13 @@ printf '%s\n' "${@: -1}" >> "${payload_path}""#,
         input_text_occurrences(retry_input, "closed child memory"),
         1
     );
-    // I1 puts instruction examples in developer input too. Count actual user
-    // fragments, not the <spine_memory> example in the base instructions.
+    // I1 puts instruction examples in developer input too. Count messages that
+    // start with the tag, not the <spine_memory> example in the base instructions.
     let memory_fragments = retry_input["input"]
         .as_array()
         .context("retry input must be an array")?
         .iter()
-        .filter(|item| item["role"] == "user")
+        .filter(|item| item["role"] == "developer")
         .filter_map(|item| item["content"].as_array())
         .flatten()
         .filter_map(|content| content["text"].as_str())
@@ -311,7 +311,9 @@ printf '%s\n' "${@: -1}" >> "${payload_path}""#,
         .collect::<Vec<_>>();
     assert_eq!(
         memory_fragments,
-        vec!["<spine_memory node_id=\"1.1\">\nclosed child memory\n</spine_memory>"]
+        vec![
+            "<spine_memory node_id=\"1.1\" goal=\"notify retry child\">\nclosed child memory\n</spine_memory>"
+        ]
     );
     assert_eq!(notify_payloads.len(), 2);
     let opened = notify_payloads

@@ -271,7 +271,7 @@ async fn spine_inline_rejection_in_a_nested_scope_preserves_sampled_audio(
     }
     assert_eq!(
         requests[6].function_call_output_text("close").as_deref(),
-        Some("Spine close accepted.")
+        Some("Spine close accepted.\nClosed: 1.1.1 Listen\nNow in: 1.1 Investigate")
     );
     assert!(requests[6].body_contains_text("Transcript only."));
     Ok(())
@@ -320,7 +320,7 @@ async fn spine_audio_retry_preserves_the_open_scope(mode: ThreadHistoryMode) -> 
     assert!(requests[4].body_contains_text("Private child notes."));
     assert_eq!(
         requests[5].function_call_output_text("close").as_deref(),
-        Some("Spine close accepted.")
+        Some("Spine close accepted.\nClosed: 1.1 Listen\nNow in: 1 (root)")
     );
     for request in &requests[4..] {
         assert_eq!(

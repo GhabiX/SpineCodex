@@ -1,3 +1,4 @@
+use super::NodeLabels;
 use super::context_handler::response_item_to_source;
 use super::context_plan::CodexContextPlanError;
 use super::context_plan::PreparedCodexContextPlan;
@@ -35,6 +36,7 @@ mod compact;
 pub(crate) use compact::PreparedCanonicalCompact;
 mod replay;
 mod session;
+mod unsaved;
 
 pub(crate) use archive::CoordinatorError;
 pub(crate) use archive::ReplayMode;
@@ -95,6 +97,8 @@ pub(crate) struct CodexSpineCoordinator {
     runtime_config: SpineConfig,
     next_boundary: u64,
     source_items: BTreeMap<SourceCellId, ResponseItemEnvelope>,
+    /// Sources observed since the latest sampling began.
+    sampling_sources: Vec<SourceCellId>,
     audio_edits: BTreeMap<SourceCellId, Option<ResponseItemEnvelope>>,
     replay_seed: Option<Vec<ReplaySeedItem>>,
     node_prompt: String,
@@ -125,6 +129,7 @@ impl CodexSpineCoordinator {
             runtime_config: config,
             next_boundary: 0,
             source_items: BTreeMap::new(),
+            sampling_sources: Vec::new(),
             audio_edits: BTreeMap::new(),
             replay_seed: Some(Vec::new()),
             node_prompt,
@@ -157,6 +162,7 @@ impl CodexSpineCoordinator {
             projected_items.push(projected);
         }
         let source_ids = self.runtime.observe_source(inputs)?;
+        self.sampling_sources.extend(source_ids.iter().cloned());
         self.source_items
             .extend(source_ids.into_iter().zip(projected_items));
         self.prepare_live_context(None)
@@ -168,23 +174,27 @@ impl CodexSpineCoordinator {
     ) -> Result<PreparedCodexContextPlan, CoordinatorError> {
         let plan = self.runtime.preview_context_plan()?;
         let snapshot = self.runtime.source_snapshot();
-        let node_context_costs = self
-            .runtime
-            .node_context_costs(&self.context_window_samples);
+        let nodes = NodeLabels::new(
+            self.runtime.projection(),
+            self.runtime
+                .node_context_costs(&self.context_window_samples),
+        );
         Ok(prepare_codex_context_plan(
             &plan,
             &snapshot,
             &self.source_items,
             &self.audio_edits,
             source_positions,
-            &node_context_costs,
+            &nodes,
             &self.node_prompt,
         )?)
     }
 
     pub(crate) fn begin_sampling(&mut self) -> Result<SpineSamplingAttempt, CoordinatorError> {
         self.require_healthy()?;
-        Ok(self.runtime.begin_sampling()?)
+        let attempt = self.runtime.begin_sampling()?;
+        self.sampling_sources.clear();
+        Ok(attempt)
     }
 
     pub(crate) fn has_pending_durable_sampling(&self) -> bool {
@@ -227,7 +237,14 @@ impl CodexSpineCoordinator {
         &mut self,
         attempt: &SpineSamplingAttempt,
     ) -> Result<(), CoordinatorError> {
-        Ok(self.runtime.abort_sampling(attempt)?)
+        self.runtime.abort_sampling(attempt)?;
+        let mut unsaved = unsaved::UnsavedReceipts::default();
+        for id in std::mem::take(&mut self.sampling_sources) {
+            if let Some(item) = self.source_items.get_mut(&id) {
+                unsaved.withdraw(&mut item.item);
+            }
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -264,14 +281,17 @@ impl CodexSpineCoordinator {
                 return Err(error);
             }
         };
-        let node_context_costs = prepared.node_context_costs(&self.context_window_samples);
+        let nodes = NodeLabels::new(
+            prepared.projection(),
+            prepared.node_context_costs(&self.context_window_samples),
+        );
         let context = match prepare_codex_context_plan(
             prepared.context_plan(),
             &self.runtime.source_snapshot(),
             &self.source_items,
             &self.audio_edits,
             None,
-            &node_context_costs,
+            &nodes,
             &self.node_prompt,
         ) {
             Ok(context) => context,
@@ -492,6 +512,20 @@ impl CodexSpineCoordinator {
             }
         }
         Ok(())
+    }
+
+    /// Validates a control and words its receipt from the tree it will change.
+    ///
+    /// The tree cannot move before this sampling commits, and a sampling commits
+    /// at most one control, so the node numbers here are the committed ones.
+    pub(crate) fn control_receipt(
+        &self,
+        tool: spine_core::host::SpineTool,
+        operation: &SpineOperationFact,
+    ) -> Result<String, String> {
+        self.validate_control(tool)?;
+        spine_core::host::control_receipt(self.runtime.projection(), operation)
+            .ok_or_else(|| "Spine cursor is missing from the derived tree".to_string())
     }
 
     pub(crate) fn finish_execution(

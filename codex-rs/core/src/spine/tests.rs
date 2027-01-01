@@ -188,7 +188,7 @@ fn source_span_materializes_native_request_and_output_in_order() {
             }],
             &effective,
             None,
-            &BTreeMap::new(),
+            &NodeLabels::default(),
             "node prompt",
         )
         .expect("materialize source span"),
@@ -226,7 +226,7 @@ fn multimodal_user_item_is_preserved_while_text_is_anchored() {
         }],
         &effective,
         None,
-        &BTreeMap::new(),
+        &NodeLabels::default(),
         "node prompt",
     )
     .expect("materialize user");
@@ -276,7 +276,7 @@ fn contextual_user_message_does_not_consume_an_anchor() {
         ],
         &effective,
         None,
-        &BTreeMap::new(),
+        &NodeLabels::default(),
         "node prompt",
     )
     .expect("materialize contextual user");
@@ -332,7 +332,7 @@ fn compact_replacement_history_is_materialized_exactly_once() {
             }],
             &effective,
             None,
-            &BTreeMap::new(),
+            &NodeLabels::default(),
             "node prompt",
         )
         .expect("materialize compact replacement"),
@@ -382,7 +382,13 @@ fn closed_memory_user_slot_preserves_the_complete_native_message() {
         ],
         &effective,
         None,
-        &BTreeMap::new(),
+        &NodeLabels {
+            goals: BTreeMap::from([(
+                spine_core::host::NodeId::root_epoch(1).child(1),
+                "inspect \"it\"".to_string(),
+            )]),
+            ..Default::default()
+        },
         "node prompt",
     )
     .expect("materialize memory");
@@ -392,6 +398,6 @@ fn closed_memory_user_slot_preserves_the_complete_native_message() {
     assert_eq!(projected[0], expected);
     assert_eq!(
         text(&projected[1]),
-        "<spine_memory node_id=\"1.1\">\nimage inspected\n</spine_memory>"
+        "<spine_memory node_id=\"1.1\" goal=\"inspect &quot;it&quot;\">\nimage inspected\n</spine_memory>"
     );
 }

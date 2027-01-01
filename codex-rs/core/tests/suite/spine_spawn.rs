@@ -642,7 +642,7 @@ fn spawn_memory_is_carried_once_in_memory_and_absent_from_tool_output() -> Resul
                     json!({"status": "success"})
                 );
                 let memory_texts = request
-                    .message_input_texts("user")
+                    .message_input_texts("developer")
                     .into_iter()
                     .filter(|text| text.starts_with("<spine_memory"))
                     .collect::<Vec<_>>();
@@ -2714,7 +2714,7 @@ async fn native_fork_preserves_settled_memory_and_child_policy(
     let request = &child_requests[0];
     assert!(request.body_contains_text("review the settled result"));
     let memory_count = request
-        .message_input_texts("user")
+        .message_input_texts("developer")
         .into_iter()
         .filter(|text| text.starts_with("<spine_memory") && text.contains("settled review memory"))
         .count();

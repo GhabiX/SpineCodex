@@ -706,6 +706,39 @@ fn build_token_limited_compacted_history_appends_summary_message() {
     assert_eq!(summary, summary_text);
 }
 
+#[test]
+fn local_compaction_keeps_closed_spine_memory_as_developer_context() {
+    use crate::context::ContextualUserFragment;
+    use crate::context::SpineMemoryFragment;
+    let memory: ResponseItem = ContextualUserFragment::into(
+        SpineMemoryFragment::new(
+            &spine_core::host::NodeId::root_epoch(1).child(1),
+            Some("check \"it\""),
+            "checked",
+        )
+        .unwrap(),
+    );
+    let mut older_memory = user_message("<spine_memory node_id=\"1.2\">\nolder\n</spine_memory>");
+    older_memory.set_id(Some(ResponseItemId::with_suffix("msg", "older")));
+    let mut other_developer = user_message("other developer text");
+    if let ResponseItem::Message { role, .. } = &mut other_developer {
+        *role = "developer".to_string();
+    }
+    let items = annotated(vec![
+        user_message("request"),
+        memory.clone(),
+        other_developer,
+        older_memory.clone(),
+    ]);
+
+    let history = raw(compact_items(&items, "summary text"));
+
+    assert_eq!(
+        &history[..history.len() - 1],
+        &[user_message("request"), memory, older_memory]
+    );
+}
+
 #[test_case(false; "legacy")]
 #[test_case(true; "attributed text with discarded media")]
 fn build_compacted_history_preserves_user_message_passthrough_metadata(attributed: bool) {

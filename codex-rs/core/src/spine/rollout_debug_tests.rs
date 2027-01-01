@@ -264,8 +264,12 @@ fn message_content_and_raw_identifiers_never_survive() {
     );
 }
 
-#[test]
-fn direct_control_shapes_preserve_invalidity_and_exact_success() {
+#[test_case::test_case("Spine next accepted."; "receipt of an older session")]
+#[test_case::test_case(
+    "Spine next accepted.\nClosed: 1.1 first\nNow in: 1.2 second";
+    "receipt with a position"
+)]
+fn direct_control_shapes_preserve_invalidity_and_exact_success(output: &str) {
     let mut redactor = RolloutDebugRedactor::default();
     let request = redact(
         &mut redactor,
@@ -300,7 +304,7 @@ fn direct_control_shapes_preserve_invalidity_and_exact_success() {
             json!({
                 "type": "function_call_output",
                 "call_id": format!("{SECRET}-call"),
-                "output": "Spine next accepted."
+                "output": output
             }),
         ),
     );

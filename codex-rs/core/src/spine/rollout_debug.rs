@@ -1694,16 +1694,12 @@ fn is_exact_control_success(tool: DebugToolKind, body: &FunctionCallOutputBody) 
     let FunctionCallOutputBody::Text(body) = body else {
         return false;
     };
+    // Older sessions stored the first line of the receipt alone.
+    let is_success = |tool| spine_core::host::is_success_receipt(tool, body);
     match tool {
-        DebugToolKind::SpineOpen => {
-            body == super::tool_response::success_carrier(spine_core::host::SpineTool::Open)
-        }
-        DebugToolKind::SpineClose => {
-            body == super::tool_response::success_carrier(spine_core::host::SpineTool::Close)
-        }
-        DebugToolKind::SpineNext => {
-            body == super::tool_response::success_carrier(spine_core::host::SpineTool::Next)
-        }
+        DebugToolKind::SpineOpen => is_success(spine_core::host::SpineTool::Open),
+        DebugToolKind::SpineClose => is_success(spine_core::host::SpineTool::Close),
+        DebugToolKind::SpineNext => is_success(spine_core::host::SpineTool::Next),
         DebugToolKind::SpineSpawn
         | DebugToolKind::CodeMode
         | DebugToolKind::Shell

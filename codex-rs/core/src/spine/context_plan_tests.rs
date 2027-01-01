@@ -1,3 +1,4 @@
+use super::NodeLabels;
 use super::context_plan::prepare_codex_context_plan;
 use crate::context::MAX_SPINE_MODEL_ITEM_WIRE_BYTES;
 use crate::context::spine_model_item_wire_bytes;
@@ -63,7 +64,7 @@ fn canonical_context_preserves_oversized_base_item() {
         &BTreeMap::from([(source_id, item.into())]),
         &BTreeMap::new(),
         None,
-        &BTreeMap::new(),
+        &NodeLabels::default(),
         "",
     )
     .expect("Base-owned source items are not rewritten by the Spine gate");
@@ -118,7 +119,7 @@ fn user_anchor_is_a_separate_bounded_item_before_an_unchanged_base_source() {
         &BTreeMap::from([(source_id, source_item.clone().into())]),
         &BTreeMap::new(),
         None,
-        &BTreeMap::new(),
+        &NodeLabels::default(),
         "",
     )
     .expect("the bounded anchor must not claim or rewrite the Base source item");
@@ -187,7 +188,7 @@ fn canonical_context_preserves_oversized_native_tool_output() {
         &BTreeMap::from([(source_id, item.clone().into())]),
         &BTreeMap::new(),
         None,
-        &BTreeMap::new(),
+        &NodeLabels::default(),
         "",
     )
     .expect("native tool output must remain Base-owned source");

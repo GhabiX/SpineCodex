@@ -382,7 +382,7 @@ fn close_reduces_nested_and_sibling_trajectories_to_memory_then_parent_sampling(
                 ),
             );
             memories.push(ResponseItemEnvelope::from(ContextualUserFragment::into(
-                SpineMemoryFragment::new(&node, &memory).expect("child memory"),
+                SpineMemoryFragment::new(&node, Some(summary), &memory).expect("child memory"),
             )));
         }
     }
@@ -411,7 +411,8 @@ fn close_reduces_nested_and_sibling_trajectories_to_memory_then_parent_sampling(
             retained_users[2].clone(),
             memories[1].clone(),
             ContextualUserFragment::into(
-                SpineMemoryFragment::new(&outer, "outer memory").expect("outer memory"),
+                SpineMemoryFragment::new(&outer, Some("outer"), "outer memory")
+                    .expect("outer memory"),
             )
             .into(),
         ])
@@ -2254,4 +2255,326 @@ fn spine_sampling_rejects_success_without_staged_fact() {
             spine_core::host::SamplingError::TransactionAborted
         ))
     ));
+}
+
+/// Runs one control the way the tool handler does and returns its receipt.
+fn run_control(
+    coordinator: &mut CodexSpineCoordinator,
+    call_id: &str,
+    operation: SpineOperationFact,
+) -> (String, InstalledCanonicalCommit) {
+    let (tool, name) = control_tool(&operation);
+    let receipt = coordinator
+        .control_receipt(tool, &operation)
+        .expect("receipt");
+    let installed = install_operation_source(
+        coordinator,
+        call_id,
+        operation,
+        &control_source(call_id, name, &receipt),
+    );
+    (receipt, installed)
+}
+
+fn control_tool(operation: &SpineOperationFact) -> (spine_core::host::SpineTool, &'static str) {
+    use spine_core::host::SpineTool;
+    match operation {
+        SpineOperationFact::Open { .. } => (SpineTool::Open, "open"),
+        SpineOperationFact::Close { .. } => (SpineTool::Close, "close"),
+        SpineOperationFact::Next { .. } => (SpineTool::Next, "next"),
+        SpineOperationFact::Spawn { .. } => unreachable!("spawn is not a control"),
+    }
+}
+
+fn control_source(call_id: &str, name: &str, receipt: &str) -> [ResponseItemEnvelope; 2] {
+    let mut source = native_tool_source(call_id, name, "{}", receipt);
+    if let ResponseItem::FunctionCall { namespace, .. } = &mut source[0].item {
+        *namespace = Some("spine".to_string());
+    }
+    source
+}
+
+fn open_goal(goal: &str) -> SpineOperationFact {
+    SpineOperationFact::Open {
+        summary: goal.to_string(),
+    }
+}
+
+fn close_with(memory: &str) -> SpineOperationFact {
+    SpineOperationFact::Close {
+        memory: memory.to_string(),
+    }
+}
+
+/// The text of every item, tagged with its role or item kind.
+fn rendered(items: &[ResponseItemEnvelope]) -> Vec<(String, String)> {
+    items
+        .iter()
+        .filter_map(|item| match &item.item {
+            ResponseItem::Message { role, content, .. } => match content.as_slice() {
+                [ContentItem::InputText { text } | ContentItem::OutputText { text, .. }] => {
+                    Some((role.clone(), text.clone()))
+                }
+                _ => None,
+            },
+            ResponseItem::FunctionCallOutput { output, .. } => match &output.body {
+                FunctionCallOutputBody::Text(text) => Some(("output".to_string(), text.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn replay(rollout: &[RolloutItem]) -> (CodexSpineCoordinator, InstalledCanonicalCommit) {
+    let effective = rollout.iter().enumerate().collect::<Vec<_>>();
+    let ReplayMode::Canonical { thread, records } =
+        replay_mode(&effective).expect("canonical replay mode")
+    else {
+        panic!("rollout must be canonical");
+    };
+    let mut resumed = coordinator();
+    let installed = resumed
+        .replay_canonical(&effective, &[], thread, records)
+        .expect("replay");
+    (resumed, installed)
+}
+
+#[test]
+fn receipts_name_the_committed_node_and_memory_names_its_goal() {
+    let mut coordinator = coordinator();
+    coordinator
+        .observe_response_items(&[message("user", "request").into()])
+        .expect("user");
+    run_control(&mut coordinator, "a", open_goal("outer"));
+    run_control(&mut coordinator, "b", open_goal("read \"raw\" <csv>"));
+    let (next, _) = run_control(
+        &mut coordinator,
+        "c",
+        SpineOperationFact::Next {
+            closed_memory: "read it".to_string(),
+            next_summary: "check it".to_string(),
+        },
+    );
+    assert_eq!(
+        next,
+        "Spine next accepted.\nClosed: 1.1.1 read \"raw\" <csv>\nNow in: 1.1.2 check it"
+    );
+    let (close, installed) = run_control(&mut coordinator, "d", close_with("checked"));
+    assert_eq!(
+        close,
+        "Spine close accepted.\nClosed: 1.1.2 check it\nNow in: 1.1 outer\nClosed earlier in 1.1: 1.1.1 read \"raw\" <csv>"
+    );
+    assert_eq!(installed.projection.cursor.to_string(), "1.1");
+    let memories = rendered(&installed.context.items)
+        .into_iter()
+        .filter(|(_, text)| text.starts_with("<spine_memory"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        memories,
+        [
+            (
+                "developer".to_string(),
+                "<spine_memory node_id=\"1.1.1\" goal=\"read &quot;raw&quot; &lt;csv&gt;\">\nread it\n</spine_memory>".to_string()
+            ),
+            (
+                "developer".to_string(),
+                "<spine_memory node_id=\"1.1.2\" goal=\"check it\">\nchecked\n</spine_memory>".to_string()
+            ),
+        ]
+    );
+    let (root, installed) = run_control(&mut coordinator, "e", close_with("all done"));
+    assert_eq!(
+        root,
+        "Spine close accepted.\nClosed: 1.1 outer\nNow in: 1 (root)"
+    );
+    assert_eq!(installed.projection.cursor.to_string(), "1");
+    assert!(
+        coordinator
+            .control_receipt(spine_core::host::SpineTool::Close, &close_with("again"))
+            .expect_err("root cannot close")
+            .contains("no open Spine node")
+    );
+}
+
+#[test]
+fn a_written_receipt_stays_byte_identical_as_the_tree_moves_on() {
+    let mut coordinator = coordinator();
+    coordinator
+        .observe_response_items(&[message("user", "request").into()])
+        .expect("user");
+    run_control(&mut coordinator, "a", open_goal("outer"));
+    run_control(&mut coordinator, "b", open_goal("inner"));
+    let (_, closed) = run_control(&mut coordinator, "c", close_with("inner done"));
+    let (_, opened) = run_control(&mut coordinator, "d", open_goal("another"));
+    assert_eq!(
+        &opened.context.items[..closed.context.items.len()],
+        closed.context.items.as_slice()
+    );
+}
+
+#[test]
+fn spawned_memory_names_its_task() {
+    let mut coordinator = spawn_coordinator();
+    let installed = install_spawn_sampling(&mut coordinator, "spawn-call");
+    let rendered = rendered(&installed.context.items);
+    for (node, task) in [("1.1", "first"), ("1.2", "second")] {
+        assert!(rendered.contains(&(
+            "developer".to_string(),
+            format!(
+                "<spine_memory node_id=\"{node}\" goal=\"{task}\">\n{task} memory\n</spine_memory>"
+            )
+        )));
+    }
+}
+
+/// A rollout whose last control wrote `receipt` but never committed.
+fn rollout_with_uncommitted_close(receipt: &str) -> Vec<RolloutItem> {
+    let mut live = coordinator();
+    let user: ResponseItemEnvelope = message("user", "request").into();
+    live.observe_response_items(std::slice::from_ref(&user))
+        .expect("user");
+    let attempt = live.begin_sampling().expect("begin");
+    let mut rollout = vec![
+        RolloutItem::ResponseItem(user),
+        live.sampling_started_rollout_item(&attempt, &[])
+            .expect("started"),
+    ];
+    let operation = open_goal("only child");
+    let source = control_source("open", "open", "Spine open accepted.");
+    live.register_execution("open").expect("register");
+    live.stage_execution(
+        "open",
+        ExecutionOrigin::Direct {
+            execution_ref: "open".to_string(),
+        },
+        operation,
+    )
+    .expect("stage");
+    live.observe_response_items(&source).expect("source");
+    live.finish_execution("open", true).expect("finish");
+    rollout.extend(source.map(RolloutItem::ResponseItem));
+    let commit = live.prepare_canonical_sampling(attempt).expect("commit");
+    rollout.push(commit.rollout_item());
+    live.install_canonical_sampling(commit).expect("install");
+    let attempt = live.begin_sampling().expect("begin close");
+    rollout.push(
+        live.sampling_started_rollout_item(&attempt, &[])
+            .expect("close started"),
+    );
+    rollout.extend(control_source("close", "close", receipt).map(RolloutItem::ResponseItem));
+    rollout
+}
+
+#[test]
+fn a_receipt_whose_sampling_never_committed_states_no_position() {
+    let rollout = rollout_with_uncommitted_close(
+        "Spine close accepted.\nClosed: 1.1 only child\nNow in: 1 (root)",
+    );
+    let withdrawn = (
+        "output".to_string(),
+        "Spine close was not saved. The active branch did not change.".to_string(),
+    );
+    let (mut resumed, installed) = replay(&rollout);
+    assert_eq!(installed.projection.cursor.to_string(), "1.1");
+    let first = rendered(&installed.context.items);
+    assert_eq!(first.last(), Some(&withdrawn));
+    assert!(first.contains(&("output".to_string(), "Spine open accepted.".to_string())));
+
+    // The withdrawn text is what every later request and every later resume sees.
+    let (_, continued) = run_control(&mut resumed, "retry", close_with("closed for real"));
+    assert_eq!(continued.projection.cursor.to_string(), "1");
+    let mut extended = rollout;
+    let (mut resumed, _) = replay(&extended);
+    let attempt = resumed.begin_sampling().expect("begin");
+    extended.push(
+        resumed
+            .sampling_started_rollout_item(&attempt, &[])
+            .expect("started"),
+    );
+    let answer: ResponseItemEnvelope = message("assistant", "still in the child").into();
+    resumed
+        .observe_response_items(std::slice::from_ref(&answer))
+        .expect("answer");
+    extended.push(RolloutItem::ResponseItem(answer));
+    let commit = resumed.prepare_canonical_sampling(attempt).expect("commit");
+    extended.push(commit.rollout_item());
+    let live = resumed.install_canonical_sampling(commit).expect("install");
+    let (_, replayed) = replay(&extended);
+    assert!(rendered(&live.context.items).contains(&withdrawn));
+    assert_eq!(replayed.context.items, live.context.items);
+}
+
+#[test]
+fn older_sessions_keep_their_receipts_and_gain_goals_on_resume() {
+    let rollout = rollout_with_uncommitted_close("Spine close accepted.");
+    let (mut resumed, installed) = replay(&rollout);
+    assert_eq!(
+        rendered(&installed.context.items).last(),
+        Some(&("output".to_string(), "Spine close accepted.".to_string()))
+    );
+    let (receipt, closed) = run_control(&mut resumed, "close-now", close_with("done"));
+    assert_eq!(
+        receipt,
+        "Spine close accepted.\nClosed: 1.1 only child\nNow in: 1 (root)"
+    );
+    assert!(rendered(&closed.context.items).contains(&(
+        "developer".to_string(),
+        "<spine_memory node_id=\"1.1\" goal=\"only child\">\ndone\n</spine_memory>".to_string()
+    )));
+}
+
+#[test]
+fn an_aborted_live_sampling_withdraws_its_receipt() {
+    let mut coordinator = coordinator();
+    coordinator
+        .observe_response_items(&[message("user", "request").into()])
+        .expect("user");
+    run_control(&mut coordinator, "a", open_goal("child"));
+    let attempt = begin_sampling_for_test(&mut coordinator).expect("begin");
+    coordinator
+        .observe_response_items(&control_source(
+            "lost",
+            "close",
+            "Spine close accepted.\nClosed: 1.1 child\nNow in: 1 (root)",
+        ))
+        .expect("source");
+    coordinator.abort_sampling(&attempt).expect("abort");
+    let context = coordinator
+        .observe_response_items(&[message("user", "go on").into()])
+        .expect("next input");
+    let rendered = rendered(&context.items);
+    assert!(rendered.contains(&(
+        "output".to_string(),
+        "Spine close was not saved. The active branch did not change.".to_string()
+    )));
+    assert!(rendered.contains(&(
+        "output".to_string(),
+        "Spine open accepted.\nNow in: 1.1 child".to_string()
+    )));
+}
+
+#[test]
+fn memory_kept_by_compaction_is_not_numbered_as_a_user_message() {
+    let mut coordinator = coordinator();
+    coordinator
+        .observe_response_items(&[message("user", "request").into()])
+        .expect("user");
+    run_control(&mut coordinator, "a", open_goal("child"));
+    let (_, closed) = run_control(&mut coordinator, "b", close_with("done"));
+    let replacement = closed
+        .context
+        .items
+        .iter()
+        .filter(|item| matches!(item.item, ResponseItem::Message { .. }))
+        .cloned()
+        .collect::<Vec<_>>();
+    let prepared = coordinator.prepare_compact(&replacement).expect("prepare");
+    coordinator.install_compact(prepared);
+    let (receipt, opened) = run_control(&mut coordinator, "c", open_goal("after"));
+    assert_eq!(receipt, "Spine open accepted.\nNow in: 2.1 after");
+    assert!(rendered(&opened.context.items).contains(&(
+        "developer".to_string(),
+        "<spine_memory node_id=\"1.1\" goal=\"child\">\ndone\n</spine_memory>".to_string()
+    )));
 }

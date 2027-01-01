@@ -141,7 +141,7 @@ fn legacy_metadata_absence_keeps_native_wire_shape() {
             }],
             &effective_rollout(&rollout),
             None,
-            &BTreeMap::new(),
+            &NodeLabels::default(),
             "",
         )
         .unwrap();
@@ -163,7 +163,7 @@ fn native_metadata_survives_text_view_and_source_span_materialization() {
         }],
         &effective,
         None,
-        &BTreeMap::new(),
+        &NodeLabels::default(),
         "",
     )
     .unwrap();
@@ -183,7 +183,7 @@ fn native_metadata_survives_text_view_and_source_span_materialization() {
         }],
         &effective,
         None,
-        &BTreeMap::new(),
+        &NodeLabels::default(),
         "",
     )
     .unwrap();

@@ -191,7 +191,7 @@ async fn direct_spine_controls_admit_only_the_first_valid_native_ordinal() -> Re
         requests[1]
             .function_call_output_text("direct-open-first")
             .as_deref(),
-        Some("Spine open accepted.")
+        Some("Spine open accepted.\nNow in: 1.1 first child")
     );
     let second = requests[1]
         .function_call_output_text("direct-open-second")
@@ -251,7 +251,7 @@ async fn direct_spine_controls_skip_runtime_invalid_earlier_call() -> Result<()>
         requests[1]
             .function_call_output_text("direct-open-after-invalid")
             .as_deref(),
-        Some("Spine open accepted.")
+        Some("Spine open accepted.\nNow in: 1.1 valid child")
     );
     Ok(())
 }
@@ -314,7 +314,7 @@ async fn direct_spine_control_post_hook_failure_releases_next_ordinal() -> Resul
         requests[1]
             .function_call_output_text("direct-open-after-hook")
             .as_deref(),
-        Some("Spine open accepted.")
+        Some("Spine open accepted.\nNow in: 1.1 hook survivor")
     );
     Ok(())
 }
@@ -372,9 +372,13 @@ async fn parent_resumes_with_child_results_and_configured_node_prompt() -> Resul
     assert_eq!(nodes.len(), 1);
     let parent = &nodes[0];
     assert!(parent.contains("Fix billing"));
-    assert!(resumed.message_input_texts("user").iter().any(|text| {
-        text == "<spine_memory node_id=\"1.1.1\">\nBoth checks passed\n</spine_memory>"
+    assert!(resumed.message_input_texts("developer").iter().any(|text| {
+        text == "<spine_memory node_id=\"1.1.1\" goal=\"Verify billing\">\nBoth checks passed\n</spine_memory>"
     }));
+    assert_eq!(
+        resumed.function_call_output_text("return").as_deref(),
+        Some("Spine close accepted.\nClosed: 1.1.1 Verify billing\nNow in: 1.1 Fix billing")
+    );
     assert!(parent.contains(NODE_PROMPT));
     Ok(())
 }
@@ -500,6 +504,70 @@ async fn sampling_source_is_projected_once_in_order() -> Result<()> {
     assert!(!rendered.contains("sampling-source-reasoning"));
     assert!(!rendered.contains("sampling-source-first-call"));
     assert!(!rendered.contains("sampling-source-second-call"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn receipt_position_holds_beside_other_calls_and_a_rejected_control() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    let plan = |call_id: &str| {
+        responses::ev_function_call(
+            call_id,
+            "update_plan",
+            &json!({"plan": [{"step": call_id, "status": "pending"}]}).to_string(),
+        )
+    };
+    let control = |call_id: &str, name: &str, args: Value| {
+        responses::ev_function_call_with_namespace(call_id, "spine", name, &args.to_string())
+    };
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                responses::ev_response_created("open"),
+                control("open", "open", json!({"goal": "Read \"a\" & <b>"})),
+                responses::ev_completed("open"),
+            ]),
+            responses::sse(vec![
+                responses::ev_response_created("mixed"),
+                plan("plan-before"),
+                control("close", "close", json!({"memory": "read both"})),
+                plan("plan-after"),
+                control("late-open", "open", json!({"goal": "too soon"})),
+                responses::ev_completed("mixed"),
+            ]),
+            responses::sse(vec![
+                responses::ev_assistant_message("answer", "Done."),
+                responses::ev_completed("done"),
+            ]),
+        ],
+    )
+    .await;
+    let test = spine_test_codex()
+        .with_model_info_override("gpt-5.4", |model| model.use_responses_lite = true)
+        .with_config(|config| config.update_plan_enabled = true)
+        .build(&server)
+        .await?;
+    test.submit_turn("read both files").await?;
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 3);
+    let output = |call_id: &str| requests[2].function_call_output_text(call_id);
+    assert_eq!(
+        output("close").as_deref(),
+        Some("Spine close accepted.\nClosed: 1.1 Read \"a\" & <b>\nNow in: 1 (root)")
+    );
+    for call_id in ["plan-before", "plan-after"] {
+        assert_eq!(output(call_id).as_deref(), Some("Plan updated"));
+    }
+    let rejected = output("late-open").context("rejected open output")?;
+    assert!(rejected.contains("already has a validated Spine control"));
+    assert!(!rejected.contains("Now in"));
+    assert!(requests[2].message_input_texts("developer").iter().any(|text| {
+        text == "<spine_memory node_id=\"1.1\" goal=\"Read &quot;a&quot; &amp; &lt;b&gt;\">\nread both\n</spine_memory>"
+    }));
     Ok(())
 }
 

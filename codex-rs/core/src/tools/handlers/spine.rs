@@ -143,10 +143,10 @@ impl SpineHandler {
             }
         };
 
-        let response_tool = match self.definition.tool {
+        let receipt = match self.definition.tool {
             tool @ (SpineTool::Open | SpineTool::Close | SpineTool::Next) => {
                 let operation = validate_control_fact(tool, &arguments)?;
-                let validation = session
+                let receipt = session
                     .lock_spine_coordinator()
                     .as_ref()
                     .ok_or_else(|| {
@@ -154,17 +154,11 @@ impl SpineHandler {
                             "Spine is not enabled for this session".to_string(),
                         )
                     })?
-                    .validate_control(tool);
-                match validation {
-                    Ok(()) => {
-                        session.stage_spine_fact(&call_id, origin.clone(), operation);
-                        crate::tools::parallel::provision_current_spine_control().await?;
-                        tool
-                    }
-                    Err(error) => {
-                        return Err(FunctionCallError::RespondToModel(error));
-                    }
-                }
+                    .control_receipt(tool, &operation)
+                    .map_err(FunctionCallError::RespondToModel)?;
+                session.stage_spine_fact(&call_id, origin.clone(), operation);
+                crate::tools::parallel::provision_current_spine_control().await?;
+                receipt
             }
             SpineTool::Spawn => {
                 let call = crate::tools::parallel::await_current_spine_spawn_call(
@@ -197,7 +191,7 @@ impl SpineHandler {
             }
         };
 
-        Ok(boxed_tool_output(tool_response::success(response_tool)))
+        Ok(boxed_tool_output(tool_response::success(receipt)))
     }
 }
 

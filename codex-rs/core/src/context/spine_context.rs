@@ -8,11 +8,13 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::models::input_text;
 use codex_protocol::protocol::MULTI_AGENT_MODE_CLOSE_TAG;
 use codex_protocol::protocol::MULTI_AGENT_MODE_OPEN_TAG;
+use spine_core::host::MAX_SHOWN_GOAL_CHARS;
 use spine_core::host::NodeContextCost;
 use spine_core::host::NodeId;
 use spine_core::host::NodeStatus;
 use spine_core::host::SpawnOutcome;
 use spine_core::host::SpawnTask;
+use spine_core::host::short_goal;
 
 /// Maximum serialized bytes for one complete Spine-owned provider input value.
 ///
@@ -124,16 +126,49 @@ pub(crate) struct SpineMemoryFragment {
 }
 
 impl SpineMemoryFragment {
-    pub(crate) fn new(owner_node: &NodeId, memory: &str) -> Result<Self, String> {
-        let body = format!(" node_id=\"{owner_node}\">\n{memory}\n");
-        checked_fragment("memory", "<spine_memory", body, "</spine_memory>")
-            .map(|body| Self { body })
+    pub(crate) fn new(
+        owner_node: &NodeId,
+        goal: Option<&str>,
+        memory: &str,
+    ) -> Result<Self, String> {
+        let fragment = |goal: &str| {
+            let body = format!(" node_id=\"{owner_node}\"{goal}>\n{memory}\n");
+            checked_fragment("memory", "<spine_memory", body, "</spine_memory>")
+                .map(|body| Self { body })
+        };
+        let goal = short_goal(goal.unwrap_or_default(), MAX_SHOWN_GOAL_CHARS);
+        if !goal.is_empty() {
+            let goal = format!(" goal=\"{}\"", escape_xml_attribute(&goal));
+            // A memory that fits without its goal must not fail because of it.
+            if let Ok(labelled) = fragment(&goal)
+                && validate_spine_model_item(&ContextualUserFragment::into(Self {
+                    body: labelled.body.clone(),
+                }))
+                .is_ok()
+            {
+                return Ok(labelled);
+            }
+        }
+        fragment("")
     }
+}
+
+/// Compaction drops developer messages except these, the memory of closed nodes.
+pub(crate) fn is_spine_memory_message(item: &ResponseItem) -> bool {
+    matches!(
+        item,
+        ResponseItem::Message { role, content, .. }
+            if role == "developer"
+                && matches!(
+                    content.as_slice(),
+                    [ContentItem::InputText { text }] if SpineMemoryFragment::matches_text(text)
+                )
+    )
 }
 
 impl_fragment!(
     SpineMemoryFragment,
-    "user",
+    "developer",
     "<spine_memory",
     "</spine_memory>"
 );
