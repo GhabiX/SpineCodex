@@ -234,6 +234,29 @@ fn complete_model_item_gate_has_exact_just_under_and_over_boundaries() {
 }
 
 #[test]
+fn a_node_prompt_that_does_not_fit_is_left_out_of_the_marker() {
+    let root = NodeId::root_epoch(1);
+    let marker = |prompt: &str| {
+        let node = SpineNodeFragment::new(
+            &root.child(1),
+            &"g".repeat(600),
+            None,
+            NodeContextCost::Unavailable,
+            prompt,
+        )
+        .unwrap();
+        let item = ContextualUserFragment::into(node);
+        validate_spine_model_item(&item).unwrap();
+        item
+    };
+    let longest = spine_core::host::MAX_MODEL_VISIBLE_TEXT_BYTES;
+    // Too long as text, and too long once escaped on the wire.
+    assert_eq!(marker(&"p".repeat(longest)), marker(""));
+    assert_eq!(marker(&"\"".repeat(longest * 2 / 3)), marker(""));
+    assert_ne!(marker("short prompt"), marker(""));
+}
+
+#[test]
 fn the_longest_goals_fit_beside_the_bundled_node_prompt() {
     let goal = "界".repeat(spine_core::host::MAX_SUMMARY_BYTES / 3);
     let config = spine_core::host::SpineConfig::v1()

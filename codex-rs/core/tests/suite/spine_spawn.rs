@@ -2725,6 +2725,8 @@ async fn native_fork_preserves_settled_memory_and_child_policy(
         "child should inherit the settled memory fragment: {:?}",
         request.input()
     );
+    let sent = request.body_json().to_string();
+    assert_eq!(sent.matches("settled review memory").count(), 1, "{sent}");
     let developer_messages = request.message_input_texts("developer");
     let root_hint = developer_messages.iter().position(|text| {
         text == "<multi_agent_role>metadata-v2-root-usage-hint</multi_agent_role>"

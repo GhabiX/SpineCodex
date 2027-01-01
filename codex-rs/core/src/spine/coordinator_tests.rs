@@ -2623,8 +2623,18 @@ impl BusySession {
         .into()
     }
 
-    /// Runs one reply and checks that a cold resume shows the model the same.
     fn reply(&mut self, name: &str, operation: Option<SpineOperationFact>) {
+        self.run(name, operation, true);
+    }
+
+    /// A reply that only thinks and calls its control.
+    fn lone_reply(&mut self, name: &str, operation: SpineOperationFact) {
+        self.run(name, Some(operation), false);
+    }
+
+    /// Runs one reply as a turn of its own and checks that a cold resume shows
+    /// the model the same and knows the turn.
+    fn run(&mut self, name: &str, operation: Option<SpineOperationFact>, busy: bool) {
         let attempt = self.live.begin_sampling().expect("begin");
         self.rollout.push(
             self.live
@@ -2656,6 +2666,20 @@ impl BusySession {
         } else {
             source.push(shell_output);
         }
+        if !busy {
+            let shell = format!("{name}-shell");
+            source.retain(|item| match &item.item {
+                ResponseItem::Message { .. } => false,
+                ResponseItem::FunctionCall { call_id, .. } => *call_id != shell,
+                ResponseItem::FunctionCallOutput { call_id, .. } => {
+                    call_id.as_deref() != Some(shell.as_str())
+                }
+                _ => true,
+            });
+        }
+        for item in &mut source {
+            item.item.set_turn_id_if_missing(name);
+        }
         self.live.observe_response_items(&source).expect("source");
         if operation.is_some() {
             self.live.finish_execution(name, true).expect("finish");
@@ -2673,7 +2697,10 @@ impl BusySession {
             .expect("install")
             .context
             .items;
-        assert_eq!(replay(&self.rollout).1.context.items, self.context);
+        let (resumed, replayed) = replay(&self.rollout);
+        assert_eq!(replayed.context.items, self.context);
+        assert_eq!(self.live.latest_turn_id(), Some(name));
+        assert_eq!(resumed.latest_turn_id(), Some(name));
     }
 
     /// Every item in order, in short form.
@@ -2868,6 +2895,22 @@ fn each_conclusion_appears_once_and_the_context_only_grows_between_controls() {
         }
     }
     assert_eq!(conclusions.len(), 5);
+}
+
+#[test]
+fn a_lone_control_leaves_only_its_marker_and_keeps_its_turn() {
+    let mut session = BusySession::start();
+    session.lone_reply("a", open_goal("child"));
+    assert_eq!(session.context.len(), 2);
+    session.reply("b", None);
+    session.lone_reply("c", close_with("conclusion-child"));
+    assert_eq!(session.context.len(), 3);
+    assert_eq!(
+        session.outline().last().map(String::as_str),
+        Some(
+            "<spine_node id=\"1\">\nYou are back at the root. 1.1 is finished, and its conclusion is above.\n</spine_node>"
+        )
+    );
 }
 
 #[test]

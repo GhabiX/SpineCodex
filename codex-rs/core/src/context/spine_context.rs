@@ -113,7 +113,7 @@ impl SpineNodeFragment {
                 "the root".to_string(),
             ),
         };
-        let mut text = format!(
+        let text = format!(
             "You are now in task {node_id}: {goal}\n\
              It is {place} Keep this task to this one goal. What you do from here belongs to it \
              until you finish it; then your conclusion takes the place of that work and returns \
@@ -122,9 +122,16 @@ impl SpineNodeFragment {
              it and go back to {parent}."
         );
         let prompt = prompt.trim();
-        if !prompt.is_empty() {
-            text.push('\n');
-            text.push_str(prompt);
+        // The model has no other sign of where it is, so a configured prompt that
+        // does not fit is left out rather than failing the marker.
+        if !prompt.is_empty()
+            && let Ok(prompted) = Self::marker(node_id, &format!("{text}\n{prompt}"))
+            && validate_spine_model_item(&ContextualUserFragment::into(Self {
+                body: prompted.body.clone(),
+            }))
+            .is_ok()
+        {
+            return Ok(prompted);
         }
         Self::marker(node_id, &text)
     }

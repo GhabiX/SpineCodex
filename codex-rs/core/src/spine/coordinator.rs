@@ -328,7 +328,7 @@ impl CodexSpineCoordinator {
         let tree_update =
             self.jit_enabled()
                 .then(|| {
-                    self.latest_turn_id(&context).map(|turn_id| {
+                    self.latest_turn_id().map(|turn_id| {
                         let settled = prepared
                             .durable_record()
                             .executions
@@ -362,15 +362,15 @@ impl CodexSpineCoordinator {
         }))
     }
 
-    /// The model may no longer see any item of the latest reply, so its turn
-    /// comes from the sources.
-    fn latest_turn_id<'a>(&'a self, context: &'a PreparedCodexContextPlan) -> Option<&'a str> {
-        self.sampling_sources
+    /// The turn of the latest source row. The model may see nothing of the
+    /// latest reply, so its context cannot tell.
+    pub(super) fn latest_turn_id(&self) -> Option<&str> {
+        self.runtime
+            .source_snapshot()
+            .cells()
             .iter()
             .rev()
-            .filter_map(|id| self.source_items.get(id))
-            .chain(context.items.iter().rev())
-            .find_map(|item| item.item.turn_id())
+            .find_map(|cell| self.source_items.get(&cell.id)?.item.turn_id())
     }
 
     #[cfg(test)]
@@ -432,7 +432,7 @@ impl CodexSpineCoordinator {
 
     pub(crate) fn publish_canonical_sampling(&mut self, commit: &InstalledCanonicalCommit) {
         self.user_messages = commit.context.user_messages.clone();
-        let event_id = self.latest_turn_id(&commit.context).map(str::to_string);
+        let event_id = self.latest_turn_id().map(str::to_string);
         self.observer.publish_committed(
             &commit.projection,
             &self.runtime.tree_snapshot(&self.usage_samples),
