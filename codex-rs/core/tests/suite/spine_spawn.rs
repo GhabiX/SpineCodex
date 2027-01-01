@@ -2651,30 +2651,31 @@ async fn native_fork_preserves_settled_memory_and_child_policy(
         .build_with_auto_env(&server)
         .await?;
     let parent_thread_id = test.session_configured.thread_id.to_string();
-    for (previous_call, body) in [
+    // A settled open or close is known to the model by its marker only.
+    for (previous_step, body) in [
             (None, sse(vec![
                 ev_response_created("native-open"),
                 ev_function_call_with_namespace("native-open", "spine", "open", r#"{"summary":"review scope"}"#),
                 ev_completed("native-open"),
             ])),
-            (Some("native-open"), sse(vec![
+            (Some("You are now in task 1.1: review scope"), sse(vec![
                 ev_response_created("native-close"),
                 ev_function_call_with_namespace("native-close", "spine", "close", r#"{"memory":"settled review memory"}"#),
                 ev_completed("native-close"),
             ])),
-            (Some("native-close"), sse(vec![
+            (Some("You are back at the root. 1.1 is finished"), sse(vec![
                 ev_response_created("native-spawn"),
                 ev_function_call_with_namespace("native-spawn", "collaboration", "spawn_agent", &json!({
                     "message": "review the settled result", "task_name": "reviewer", "fork_turns": fork_turns,
                 }).to_string()),
                 ev_completed("native-spawn"),
             ])),
-            (Some("native-spawn"), sse(vec![ev_assistant_message("parent-finished", "reviewer dispatched"), ev_completed("parent-finished")])),
+            (Some(r#""call_id":"native-spawn""#), sse(vec![ev_assistant_message("parent-finished", "reviewer dispatched"), ev_completed("parent-finished")])),
     ] {
         let parent_thread_id = parent_thread_id.clone();
         mount_sse_once_match(&server, move |request: &wiremock::Request| {
             request.headers.get("thread-id").is_some_and(|id| id == parent_thread_id.as_str())
-                && previous_call.is_none_or(|call_id| has_function_call_output(request, call_id))
+                && previous_step.is_none_or(|text| body_contains(request, text))
         }, body).await;
     }
     let matcher_parent_thread_id = parent_thread_id.clone();

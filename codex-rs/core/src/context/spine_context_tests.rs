@@ -6,7 +6,7 @@ fn typed_fragments_own_exact_rendering() {
     let node = SpineNodeFragment::new(
         &NodeId::root_epoch(1).child(1),
         "child <scope>",
-        NodeStatus::Live,
+        None,
         NodeContextCost::Percentage(13),
         "Node guidance.",
     )
@@ -17,26 +17,27 @@ fn typed_fragments_own_exact_rendering() {
         "finished",
     )
     .unwrap();
-    let opened = SpineNodeFragment::new(
-        &NodeId::root_epoch(1).child(1),
-        "child <scope>",
-        NodeStatus::Opened,
+    let root = NodeId::root_epoch(1);
+    let nested = SpineNodeFragment::new(
+        &root.child(1).child(2),
+        "nested\n",
+        Some((&root.child(1), "say \"a\"\n & stop?")),
         NodeContextCost::Unavailable,
-        "Node guidance.",
+        "",
     )
     .unwrap();
 
     assert_eq!(
         node.render().into_text().expect("Spine fragment is text"),
-        "<spine_node id=\"1.1\" summary=\"child &lt;scope&gt;\" status=\"live\">\nNode guidance.\n</spine_node>"
+        "<spine_node id=\"1.1\">\nYou are now in task 1.1: child <scope>\nIt is directly under the root. Keep this task to this one goal. What you do from here belongs to it until you finish it; then your conclusion takes the place of that work and returns to the root. If a piece turns out to have a goal of its own, open a task for it inside this one. When this goal is met, move on to the next task beside it, or close it and go back to the root.\nNode guidance.\n</spine_node>"
     );
     assert_eq!(
         memory.render().into_text().expect("Spine fragment is text"),
         "<spine_memory node_id=\"1.1\" goal=\"say &quot;a &lt; b&quot; &amp; &lt;stop&gt;\">\nfinished\n</spine_memory>"
     );
     assert_eq!(
-        opened.render().into_text().expect("Spine fragment is text"),
-        "<spine_node id=\"1.1\" summary=\"child &lt;scope&gt;\" status=\"opened\">\nNode guidance.\n</spine_node>"
+        nested.render().into_text().expect("Spine fragment is text"),
+        "<spine_node id=\"1.1.2\">\nYou are now in task 1.1.2: nested\nIt is part of 1.1: say \"a\" & stop? Keep this task to this one goal. What you do from here belongs to it until you finish it; then your conclusion takes the place of that work and returns to 1.1. If a piece turns out to have a goal of its own, open a task for it inside this one. When this goal is met, move on to the next task beside it, or close it and go back to 1.1.\n</spine_node>"
     );
 }
 
@@ -45,7 +46,7 @@ fn typed_node_fragment_is_stable_across_token_accounting_updates() {
     let before = SpineNodeFragment::new(
         &NodeId::root_epoch(1).child(1),
         "active",
-        NodeStatus::Opened,
+        None,
         NodeContextCost::Percentage(10),
         "",
     )
@@ -53,7 +54,7 @@ fn typed_node_fragment_is_stable_across_token_accounting_updates() {
     let after = SpineNodeFragment::new(
         &NodeId::root_epoch(1).child(1),
         "active",
-        NodeStatus::Opened,
+        None,
         NodeContextCost::Percentage(90),
         "",
     )
@@ -62,10 +63,6 @@ fn typed_node_fragment_is_stable_across_token_accounting_updates() {
     assert_eq!(
         before.render().into_text().expect("Spine fragment is text"),
         after.render().into_text().expect("Spine fragment is text")
-    );
-    assert_eq!(
-        before.render().into_text().expect("Spine fragment is text"),
-        "<spine_node id=\"1.1\" summary=\"active\" status=\"opened\">\n</spine_node>"
     );
 }
 
@@ -136,7 +133,7 @@ fn memory_is_a_developer_message_that_compaction_can_recognize() {
         SpineNodeFragment::new(
             &NodeId::root_epoch(1).child(1),
             "goal",
-            NodeStatus::Opened,
+            None,
             NodeContextCost::Unavailable,
             "",
         )
@@ -234,4 +231,22 @@ fn complete_model_item_gate_has_exact_just_under_and_over_boundaries() {
         internal_chat_message_metadata_passthrough: None,
     };
     assert!(validate_spine_model_item(&rejected).is_err());
+}
+
+#[test]
+fn the_longest_goals_fit_beside_the_bundled_node_prompt() {
+    let goal = "界".repeat(spine_core::host::MAX_SUMMARY_BYTES / 3);
+    let config = spine_core::host::SpineConfig::v1()
+        .with_feature(spine_core::host::Feature::Jit)
+        .unwrap();
+    let root = NodeId::root_epoch(1);
+    let node = SpineNodeFragment::new(
+        &root.child(1).child(1),
+        &goal,
+        Some((&root.child(1), &goal)),
+        NodeContextCost::Unavailable,
+        config.node_prompt().unwrap(),
+    )
+    .unwrap();
+    validate_spine_model_item(&ContextualUserFragment::into(node)).unwrap();
 }

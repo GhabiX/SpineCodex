@@ -11,7 +11,6 @@ use codex_protocol::protocol::MULTI_AGENT_MODE_OPEN_TAG;
 use spine_core::host::MAX_SHOWN_GOAL_CHARS;
 use spine_core::host::NodeContextCost;
 use spine_core::host::NodeId;
-use spine_core::host::NodeStatus;
 use spine_core::host::SpawnOutcome;
 use spine_core::host::SpawnTask;
 use spine_core::host::short_goal;
@@ -83,33 +82,76 @@ macro_rules! impl_fragment {
     };
 }
 
+/// Tells the model which node it is in. The sentences are the agreed wording;
+/// only the node numbers and goals vary.
 pub(crate) struct SpineNodeFragment {
     body: String,
 }
 
 impl SpineNodeFragment {
+    /// Starts `node_id`. `parent` is `None` when the parent is the root.
     pub(crate) fn new(
         node_id: &NodeId,
-        summary: &str,
-        status: NodeStatus,
+        goal: &str,
+        parent: Option<(&NodeId, &str)>,
         _context_cost: NodeContextCost,
         prompt: &str,
     ) -> Result<Self, String> {
-        let attributes = format!(
-            " id=\"{node_id}\" summary=\"{}\" status=\"{}\">",
-            escape_xml_attribute(summary),
-            status_name(status),
-        );
-        let body = if matches!(status, NodeStatus::Live | NodeStatus::Opened) {
-            let prompt = prompt.trim();
-            if prompt.is_empty() {
-                format!("{attributes}\n")
-            } else {
-                format!("{attributes}\n{prompt}\n")
+        let goal = goal.trim();
+        let (place, parent) = match parent {
+            Some((id, goal)) => {
+                let goal = short_goal(goal, MAX_SHOWN_GOAL_CHARS);
+                let stop = if goal.ends_with(['.', '!', '?', '…', '。', '！', '？']) {
+                    ""
+                } else {
+                    "."
+                };
+                (format!("part of {id}: {goal}{stop}"), id.to_string())
             }
-        } else {
-            attributes
+            None => (
+                "directly under the root.".to_string(),
+                "the root".to_string(),
+            ),
         };
+        let mut text = format!(
+            "You are now in task {node_id}: {goal}\n\
+             It is {place} Keep this task to this one goal. What you do from here belongs to it \
+             until you finish it; then your conclusion takes the place of that work and returns \
+             to {parent}. If a piece turns out to have a goal of its own, open a task for it \
+             inside this one. When this goal is met, move on to the next task beside it, or close \
+             it and go back to {parent}."
+        );
+        let prompt = prompt.trim();
+        if !prompt.is_empty() {
+            text.push('\n');
+            text.push_str(prompt);
+        }
+        Self::marker(node_id, &text)
+    }
+
+    /// Returns to `node_id` after `closed`. `goal` is `None` for the root.
+    pub(crate) fn returned(
+        node_id: &NodeId,
+        goal: Option<&str>,
+        closed: &NodeId,
+    ) -> Result<Self, String> {
+        let text = match goal {
+            Some(goal) => format!(
+                "You are back in task {node_id}: {}\n\
+                 {closed} is finished, and its conclusion is above. Continue with what this goal \
+                 still needs: open another task inside it, or, once the goal is met, move on to \
+                 the next one beside it or close it.",
+                short_goal(goal, MAX_SHOWN_GOAL_CHARS),
+            ),
+            None => format!(
+                "You are back at the root. {closed} is finished, and its conclusion is above."
+            ),
+        };
+        Self::marker(node_id, &text)
+    }
+
+    fn marker(node_id: &NodeId, text: &str) -> Result<Self, String> {
+        let body = format!(" id=\"{node_id}\">\n{text}\n");
         checked_fragment("node", "<spine_node", body, "</spine_node>").map(|body| Self { body })
     }
 }
@@ -308,15 +350,6 @@ fn checked_fragment(
         ));
     }
     Ok(body)
-}
-
-fn status_name(status: NodeStatus) -> &'static str {
-    match status {
-        NodeStatus::Live => "live",
-        NodeStatus::Opened => "opened",
-        NodeStatus::Closed => "closed",
-        NodeStatus::Compacted => "compacted",
-    }
 }
 
 fn escape_xml_attribute(input: &str) -> String {

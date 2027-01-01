@@ -350,3 +350,61 @@ async fn remote_compact_v2_retry_installs_base_window_and_spine_projection_atomi
     assert!(!followup_body.contains("V2_ATOMIC_FAILED_SUMMARY"));
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conclusion_is_sent_once_before_and_after_compaction_and_resume() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    const CONCLUSION: &str = "CONCLUSION_OF_THE_CHILD";
+    let server = responses::start_mock_server().await;
+    let control = |id: &str, name: &str, args: serde_json::Value| {
+        responses::sse(vec![
+            responses::ev_reasoning_item(id, &["thinking"], &[]),
+            responses::ev_function_call_with_namespace(id, "spine", name, &args.to_string()),
+            responses::ev_completed(id),
+        ])
+    };
+    let answer = |id: &str| {
+        responses::sse(vec![
+            responses::ev_assistant_message(id, "Answer."),
+            responses::ev_completed(id),
+        ])
+    };
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            control("open", "open", serde_json::json!({"goal": "child"})),
+            control("close", "close", serde_json::json!({"memory": CONCLUSION})),
+            answer("before"),
+            responses::sse(vec![
+                serde_json::json!({
+                    "type": "response.output_item.done",
+                    "item": {"type": "compaction", "encrypted_content": "SUMMARY"}
+                }),
+                responses::ev_completed("compact"),
+            ]),
+            answer("after"),
+            answer("resumed"),
+        ],
+    )
+    .await;
+    let mut builder =
+        spine_test_codex().with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing());
+    let test = builder.build_with_auto_env(&server).await?;
+    submit_text(&test.codex, "work").await?;
+    test.codex.submit(Op::Compact).await?;
+    wait_for_turn_complete(&test.codex).await;
+    submit_text(&test.codex, "go on").await?;
+    let resumed = builder.restart_with_auto_env(&server, &test).await?;
+    submit_text(&resumed.codex, "and on").await?;
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 6);
+    for request in &requests[2..] {
+        let body = request.body_json().to_string();
+        assert_eq!(body.matches(CONCLUSION).count(), 1, "{body}");
+        assert!(request.inputs_of_type("function_call").is_empty());
+        assert!(request.inputs_of_type("reasoning").is_empty());
+    }
+    Ok(())
+}

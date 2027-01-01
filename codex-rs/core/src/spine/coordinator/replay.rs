@@ -14,7 +14,9 @@ impl CodexSpineCoordinator {
         let mut inputs = Vec::new();
         let mut epoch = ContextEpoch::ZERO;
         let mut projected_source_items = Vec::new();
-        let mut audio_edits = BTreeMap::new();
+        let mut row_edits = BTreeMap::new();
+        // Commits of the current epoch and the sources of their replies.
+        let mut replies = Vec::new();
         let mut next_boundary = 0u64;
         let mut context_window_samples = Vec::new();
         let mut replay_record_thread = replay_thread.clone();
@@ -131,7 +133,9 @@ impl CodexSpineCoordinator {
                             started.attempt_id.thread().clone()
                         }
                         SamplingArchiveRecord::SamplingCommit(commit) => {
-                            open_sampling = None;
+                            if let Some((_, start)) = open_sampling.take() {
+                                replies.push((start..projected_source_items.len(), commit.clone()));
+                            }
                             commit.commit_id.thread().clone()
                         }
                     };
@@ -150,11 +154,12 @@ impl CodexSpineCoordinator {
                         for edit in edits {
                             let row =
                                 replay_audio_edit(edit, &projected_source_items, replacement)?;
-                            audio_edits.insert(edit.source_index, row);
+                            row_edits.insert(edit.source_index, row);
                         }
                         continue;
                     }
-                    audio_edits.clear();
+                    row_edits.clear();
+                    replies.clear();
                     open_sampling = None;
                     let boundary = RawBoundary(next_boundary);
                     let replacement_items =
@@ -262,8 +267,15 @@ impl CodexSpineCoordinator {
             .map(|cell| cell.id.clone())
             .zip(projected_source_items.iter().cloned())
             .collect::<BTreeMap<_, _>>();
-        let bind_audio_edits = |runtime: &SamplingRuntime| {
-            if audio_edits.is_empty() {
+        for (reply, commit) in replies {
+            row_edits.extend(super::settled::settled_rows(
+                &projection,
+                &commit,
+                reply.map(|index| (index, &projected_source_items[index].item)),
+            ));
+        }
+        let bind_row_edits = |runtime: &SamplingRuntime| {
+            if row_edits.is_empty() {
                 return BTreeMap::new();
             }
             let snapshot = runtime.source_snapshot();
@@ -272,7 +284,7 @@ impl CodexSpineCoordinator {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, cell)| {
-                    audio_edits
+                    row_edits
                         .get(&index)
                         .map(|item| (cell.id.clone(), item.clone()))
                 })
@@ -288,7 +300,7 @@ impl CodexSpineCoordinator {
                     &plan,
                     &runtime.source_snapshot(),
                     &source_items,
-                    &bind_audio_edits(&runtime),
+                    &bind_row_edits(&runtime),
                     None,
                     &nodes,
                     &self.node_prompt,
@@ -309,7 +321,7 @@ impl CodexSpineCoordinator {
             .collect();
 
         self.replay_seed = None;
-        self.audio_edits = bind_audio_edits(&runtime);
+        self.row_edits = bind_row_edits(&runtime);
         self.runtime = runtime;
         self.next_boundary = next_boundary;
         self.source_items = source_items;

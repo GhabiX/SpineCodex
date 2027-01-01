@@ -29,7 +29,7 @@ pub(crate) fn prepare_codex_context_plan<S>(
     plan: &ContextPlanRecipe,
     source: &S,
     source_items: &BTreeMap<SourceCellId, ResponseItemEnvelope>,
-    audio_edits: &BTreeMap<SourceCellId, Option<ResponseItemEnvelope>>,
+    row_edits: &BTreeMap<SourceCellId, Option<ResponseItemEnvelope>>,
     mut source_positions: Option<&mut BTreeMap<usize, SourceCellId>>,
     nodes: &NodeLabels,
     node_prompt: &str,
@@ -105,8 +105,8 @@ where
         }
         items.extend(anchor_items);
         if let ContextCellProvenance::Source(id) = cell.provenance {
-            // Audio checkpoints contain already-rendered inputs, including anchors.
-            if let Some(replacement) = audio_edits.get(&id) {
+            // Edited rows are already rendered, including anchors.
+            if let Some(replacement) = row_edits.get(&id) {
                 let Some(replacement) = replacement else {
                     continue;
                 };

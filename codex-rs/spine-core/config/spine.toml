@@ -44,8 +44,7 @@ Notes:
 3. A SpineBranch's goal is user-visible, so **KEEP IT CONCISE AND CLEAR**.
 </spine_instruction>
 '''
-node = '''The following `spine.open` or `spine.next` call marks the start of this
-branch and is its **FIRST ACTION**. **KEEP** subsequent investigation, edits,
+node = '''This marks the start of this branch. **KEEP** subsequent investigation, edits,
 validation, and decisions inside this branch while they serve its local work.
 
 Use each child's returned memory to determine what remains to be done.

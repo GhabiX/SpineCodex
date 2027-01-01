@@ -71,7 +71,7 @@ impl CodexSpineCoordinator {
     }
 
     pub(crate) fn install_audio_edits(&mut self, prepared: PreparedAudioCheckpoint) {
-        self.audio_edits.extend(prepared.replacements);
+        self.row_edits.extend(prepared.replacements);
     }
 
     pub(crate) fn prepare_compact(
@@ -133,7 +133,7 @@ impl CodexSpineCoordinator {
         self.runtime = prepared.runtime;
         self.next_boundary = prepared.next_boundary;
         self.source_items = prepared.source_items;
-        self.audio_edits.clear();
+        self.row_edits.clear();
         // User-message projections belong to the session and survive compaction.
     }
 }

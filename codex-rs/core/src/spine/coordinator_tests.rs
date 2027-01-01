@@ -416,7 +416,14 @@ fn close_reduces_nested_and_sibling_trajectories_to_memory_then_parent_sampling(
             )
             .into(),
         ])
-        .chain(carrier.clone())
+        .chain([ResponseItemEnvelope::from(ContextualUserFragment::into(
+            crate::context::SpineNodeFragment::returned(
+                &spine_core::host::NodeId::root_epoch(1),
+                None,
+                &outer,
+            )
+            .expect("return marker"),
+        ))])
         .collect::<Vec<_>>();
     assert_eq!(closed.items, expected);
     let follow_up = message("assistant", "parent follow-up").into();
@@ -1216,7 +1223,8 @@ fn spine_sampling_commit_is_self_contained() {
         .expect("install");
     assert_eq!(installed.projection.cursor.to_string(), "1.1");
     assert_eq!(installed.projection.nodes.len(), 2);
-    assert_eq!(installed.context.items.len(), 4);
+    // The question and the marker of the new node; the settled call is gone.
+    assert_eq!(installed.context.items.len(), 2);
 
     let second = begin_sampling_for_test(&mut coordinator).expect("begin second sampling");
     coordinator
@@ -2479,7 +2487,7 @@ fn a_receipt_whose_sampling_never_committed_states_no_position() {
     assert_eq!(installed.projection.cursor.to_string(), "1.1");
     let first = rendered(&installed.context.items);
     assert_eq!(first.last(), Some(&withdrawn));
-    assert!(first.contains(&("output".to_string(), "Spine open accepted.".to_string())));
+    assert!(!first.contains(&("output".to_string(), "Spine open accepted.".to_string())));
 
     // The withdrawn text is what every later request and every later resume sees.
     let (_, continued) = run_control(&mut resumed, "retry", close_with("closed for real"));
@@ -2548,10 +2556,11 @@ fn an_aborted_live_sampling_withdraws_its_receipt() {
         "output".to_string(),
         "Spine close was not saved. The active branch did not change.".to_string()
     )));
-    assert!(rendered.contains(&(
-        "output".to_string(),
-        "Spine open accepted.\nNow in: 1.1 child".to_string()
-    )));
+    assert!(
+        !rendered
+            .iter()
+            .any(|(_, text)| text.starts_with("Spine open accepted."))
+    );
 }
 
 #[test]
@@ -2577,4 +2586,357 @@ fn memory_kept_by_compaction_is_not_numbered_as_a_user_message() {
         "developer".to_string(),
         "<spine_memory node_id=\"1.1\" goal=\"child\">\ndone\n</spine_memory>".to_string()
     )));
+}
+
+/// A session whose every reply also thinks, talks and runs a shell command.
+struct BusySession {
+    live: CodexSpineCoordinator,
+    rollout: Vec<RolloutItem>,
+    context: Vec<ResponseItemEnvelope>,
+}
+
+impl BusySession {
+    fn start() -> Self {
+        let mut live = coordinator();
+        let user = ResponseItemEnvelope::from(message("user", "request"));
+        let context = live
+            .observe_response_items(std::slice::from_ref(&user))
+            .expect("user")
+            .items;
+        Self {
+            live,
+            rollout: vec![RolloutItem::ResponseItem(user)],
+            context,
+        }
+    }
+
+    fn reasoning(name: &str) -> ResponseItemEnvelope {
+        ResponseItem::Reasoning {
+            id: Some(ResponseItemId::from_server(format!("{name}-thought"))),
+            summary: vec![ReasoningItemReasoningSummary::SummaryText {
+                text: format!("{name} thought"),
+            }],
+            content: Some(Vec::new()),
+            encrypted_content: Some("ciphertext".to_string()),
+            internal_chat_message_metadata_passthrough: None,
+        }
+        .into()
+    }
+
+    /// Runs one reply and checks that a cold resume shows the model the same.
+    fn reply(&mut self, name: &str, operation: Option<SpineOperationFact>) {
+        let attempt = self.live.begin_sampling().expect("begin");
+        self.rollout.push(
+            self.live
+                .sampling_started_rollout_item(&attempt, &[])
+                .expect("started"),
+        );
+        let [shell, shell_output] =
+            native_tool_source(&format!("{name}-shell"), "shell", "{}", "shell output");
+        let mut source = vec![
+            Self::reasoning(name),
+            message("assistant", &format!("{name} says")).into(),
+            shell,
+        ];
+        if let Some(operation) = &operation {
+            let (tool, tool_name) = control_tool(operation);
+            let receipt = self.live.control_receipt(tool, operation).expect("receipt");
+            self.live.register_execution(name).expect("register");
+            self.live
+                .stage_execution(
+                    name,
+                    ExecutionOrigin::Direct {
+                        execution_ref: name.to_string(),
+                    },
+                    operation.clone(),
+                )
+                .expect("stage");
+            let [call, output] = control_source(name, tool_name, &receipt);
+            source.extend([call, shell_output, output]);
+        } else {
+            source.push(shell_output);
+        }
+        self.live.observe_response_items(&source).expect("source");
+        if operation.is_some() {
+            self.live.finish_execution(name, true).expect("finish");
+        }
+        self.rollout
+            .extend(source.into_iter().map(RolloutItem::ResponseItem));
+        let commit = self
+            .live
+            .prepare_canonical_sampling(attempt)
+            .expect("commit");
+        self.rollout.push(commit.rollout_item());
+        self.context = self
+            .live
+            .install_canonical_sampling(commit)
+            .expect("install")
+            .context
+            .items;
+        assert_eq!(replay(&self.rollout).1.context.items, self.context);
+    }
+
+    /// Every item in order, in short form.
+    fn outline(&self) -> Vec<String> {
+        self.context
+            .iter()
+            .map(|item| match &item.item {
+                ResponseItem::Reasoning { id, .. } => id.as_ref().expect("id").to_string(),
+                ResponseItem::FunctionCall { call_id, .. } => format!("call {call_id}"),
+                ResponseItem::FunctionCallOutput { call_id, .. } => {
+                    format!("output {}", call_id.as_deref().expect("call id"))
+                }
+                _ => rendered(std::slice::from_ref(item)).remove(0).1,
+            })
+            .collect()
+    }
+
+    fn occurrences(&self, text: &str) -> usize {
+        self.context
+            .iter()
+            .map(|item| {
+                let item = serde_json::to_string(&item.item).expect("serialize item");
+                item.matches(text).count()
+            })
+            .sum()
+    }
+}
+
+fn next_with(memory: &str, goal: &str) -> SpineOperationFact {
+    SpineOperationFact::Next {
+        closed_memory: memory.to_string(),
+        next_summary: goal.to_string(),
+    }
+}
+
+#[test]
+fn a_settled_control_leaves_its_marker_and_the_rest_of_its_reply() {
+    let task = |parent: &str| {
+        format!(
+            "Keep this task to this one goal. What you do from here belongs to it until you finish it; then your conclusion takes the place of that work and returns to {parent}. If a piece turns out to have a goal of its own, open a task for it inside this one. When this goal is met, move on to the next task beside it, or close it and go back to {parent}."
+        )
+    };
+    let marker = |id: &str, text: &str| format!("<spine_node id=\"{id}\">\n{text}\n</spine_node>");
+    let node_prompt = SpineConfig::v1()
+        .with_feature(Feature::Jit)
+        .expect("JIT config")
+        .node_prompt()
+        .expect("bundled node prompt")
+        .trim()
+        .to_string();
+    let rest = |name: &str| {
+        [
+            format!("{name} says"),
+            format!("call {name}-shell"),
+            format!("output {name}-shell"),
+        ]
+    };
+    let mut session = BusySession::start();
+
+    session.reply("one", Some(open_goal("Finish the login flow")));
+    let outer = marker(
+        "1.1",
+        &format!(
+            "You are now in task 1.1: Finish the login flow\nIt is directly under the root. {}\n{node_prompt}",
+            task("the root")
+        ),
+    );
+    let mut expected = vec!["[U1]\nrequest".to_string(), outer];
+    expected.extend(rest("one"));
+    assert_eq!(session.outline(), expected);
+
+    session.reply("two", Some(open_goal("Find the cause.")));
+    let parent = expected.clone();
+    expected.push(marker(
+        "1.1.1",
+        &format!(
+            "You are now in task 1.1.1: Find the cause.\nIt is part of 1.1: Finish the login flow. {}\n{node_prompt}",
+            task("1.1")
+        ),
+    ));
+    expected.extend(rest("two"));
+    assert_eq!(session.outline(), expected);
+
+    session.reply(
+        "three",
+        Some(next_with("cause found", "Fix the \"error\" <now>")),
+    );
+    let mut expected = parent.clone();
+    expected.push(
+        "<spine_memory node_id=\"1.1.1\" goal=\"Find the cause.\">\ncause found\n</spine_memory>"
+            .to_string(),
+    );
+    let after_first = expected.clone();
+    expected.push(marker(
+        "1.1.2",
+        &format!(
+            "You are now in task 1.1.2: Fix the \"error\" <now>\nIt is part of 1.1: Finish the login flow. {}\n{node_prompt}",
+            task("1.1")
+        ),
+    ));
+    expected.extend(rest("three"));
+    assert_eq!(session.outline(), expected);
+
+    // The marker stands where the call was, between the call and the output it ran beside.
+    session.reply("four", Some(close_with("error fixed")));
+    let mut expected = after_first;
+    expected.extend([
+        "<spine_memory node_id=\"1.1.2\" goal=\"Fix the &quot;error&quot; &lt;now&gt;\">\nerror fixed\n</spine_memory>".to_string(),
+        "four says".to_string(),
+        "call four-shell".to_string(),
+        marker(
+            "1.1",
+            "You are back in task 1.1: Finish the login flow\n1.1.2 is finished, and its conclusion is above. Continue with what this goal still needs: open another task inside it, or, once the goal is met, move on to the next one beside it or close it.",
+        ),
+        "output four-shell".to_string(),
+    ]);
+    assert_eq!(session.outline(), expected);
+
+    // The parent's own return marker folds away with the parent.
+    session.reply("five", Some(close_with("login works")));
+    assert_eq!(
+        session.outline(),
+        [
+            "[U1]\nrequest",
+            "<spine_memory node_id=\"1.1.1\" goal=\"Find the cause.\">\ncause found\n</spine_memory>",
+            "<spine_memory node_id=\"1.1.2\" goal=\"Fix the &quot;error&quot; &lt;now&gt;\">\nerror fixed\n</spine_memory>",
+            "<spine_memory node_id=\"1.1\" goal=\"Finish the login flow\">\nlogin works\n</spine_memory>",
+            "five says",
+            "call five-shell",
+            "<spine_node id=\"1\">\nYou are back at the root. 1.1 is finished, and its conclusion is above.\n</spine_node>",
+            "output five-shell",
+        ]
+    );
+}
+
+#[test]
+fn each_conclusion_appears_once_and_the_context_only_grows_between_controls() {
+    let mut session = BusySession::start();
+    let steps = [
+        ("a", Some(open_goal("outer"))),
+        ("b", None),
+        ("c", Some(open_goal("first"))),
+        ("d", None),
+        ("e", Some(next_with("conclusion-one", "second"))),
+        ("f", Some(next_with("conclusion-two", "third"))),
+        ("g", None),
+        ("h", Some(open_goal("deep"))),
+        ("i", Some(close_with("conclusion-deep"))),
+        ("j", None),
+        ("k", Some(close_with("conclusion-three"))),
+        ("l", Some(close_with("conclusion-outer"))),
+        ("m", None),
+        ("n", Some(open_goal("later"))),
+    ];
+    let mut conclusions = Vec::new();
+    for (name, operation) in steps {
+        let before = session.context.clone();
+        let closed = match &operation {
+            Some(
+                SpineOperationFact::Close { memory: closed }
+                | SpineOperationFact::Next {
+                    closed_memory: closed,
+                    ..
+                },
+            ) => Some(closed.clone()),
+            _ => None,
+        };
+        let cursor = session.live.runtime.projection().cursor.to_string();
+        session.reply(name, operation);
+        // Nothing before the node that closed may change; otherwise nothing at all.
+        let kept = if closed.is_some() {
+            let start = format!("<spine_node id=\"{cursor}\">\nYou are now in");
+            before
+                .iter()
+                .position(|item| {
+                    rendered(std::slice::from_ref(item))
+                        .iter()
+                        .any(|(_, text)| text.starts_with(&start))
+                })
+                .expect("marker of the closed node")
+        } else {
+            before.len()
+        };
+        assert_eq!(&session.context[..kept], &before[..kept], "after {name}");
+        conclusions.extend(closed);
+        for conclusion in &conclusions {
+            assert_eq!(
+                session.occurrences(conclusion),
+                1,
+                "{conclusion} after {name}"
+            );
+        }
+    }
+    assert_eq!(conclusions.len(), 5);
+}
+
+#[test]
+fn a_rejected_control_stays_beside_a_settled_one() {
+    let mut live = coordinator();
+    live.observe_response_items(&[message("user", "request").into()])
+        .expect("user");
+    let mut source =
+        control_source("good", "open", "Spine open accepted.\nNow in: 1.1 child").to_vec();
+    source.extend(control_source(
+        "late",
+        "close",
+        "already has a validated Spine control",
+    ));
+    let installed = install_operation_source(&mut live, "good", open_goal("child"), &source);
+    let kept = installed
+        .context
+        .items
+        .iter()
+        .filter_map(|item| match &item.item {
+            ResponseItem::FunctionCall { call_id, .. } => Some(call_id.as_str()),
+            ResponseItem::FunctionCallOutput { call_id, .. } => call_id.as_deref(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(kept, ["late", "late"]);
+}
+
+#[test]
+fn compaction_starts_clean_after_settled_controls() {
+    let mut session = BusySession::start();
+    session.reply("a", Some(open_goal("child")));
+    session.reply("b", Some(close_with("conclusion-child")));
+    let replacement = session
+        .context
+        .iter()
+        .filter(|item| {
+            crate::context::is_spine_memory_message(&item.item)
+                || matches!(&item.item, ResponseItem::Message { role, .. } if role == "user")
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let prepared = session
+        .live
+        .prepare_compact(&replacement)
+        .expect("prepare compact");
+    session.live.install_compact(prepared);
+    session.rollout.push(RolloutItem::Compacted(Box::new(
+        codex_history::CompactedItem {
+            message: String::new(),
+            replacement_history: Some(replacement),
+            guardian_history: None,
+            retained_context: None,
+            mcp_resource_origins: None,
+            window_number: None,
+            first_window_id: None,
+            previous_window_id: None,
+            window_id: None,
+            compaction_response_id: None,
+            latest_token_usage_record: None,
+            resume_metadata: None,
+        },
+    )));
+    session.reply("c", Some(open_goal("after")));
+    session.reply("d", Some(close_with("conclusion-after")));
+    for conclusion in ["conclusion-child", "conclusion-after"] {
+        assert_eq!(session.occurrences(conclusion), 1);
+    }
+    assert!(session.outline().contains(
+        &"<spine_node id=\"2\">\nYou are back at the root. 2.1 is finished, and its conclusion is above.\n</spine_node>".to_string()
+    ));
 }

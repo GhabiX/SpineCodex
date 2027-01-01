@@ -337,7 +337,6 @@ impl SpineConfig {
     fn validate_features(&self) -> Result<(), crate::InitError> {
         if self.is_enabled(Feature::Jit) {
             require_prompt(self.prompt(Feature::Jit), Feature::Jit)?;
-            require_configured_prompt(self.node_prompt(), Feature::Jit)?;
             for name in ["open", "close", "next"] {
                 require_tool(self.tool_description(name), name)?;
             }
@@ -568,6 +567,12 @@ description = "spawn description"
             .with_features([crate::Feature::Jit, crate::Feature::Spawn])
             .unwrap();
         assert_eq!(config.node_prompt(), Some("node prompt"));
+        // The node marker explains itself, so a source may leave this empty.
+        let bare = SpineConfig::parse_toml(&VALID.replacen("node prompt", "", 1))
+            .unwrap()
+            .with_feature(crate::Feature::Jit)
+            .unwrap();
+        assert_eq!(bare.node_prompt(), None);
         assert_eq!(
             config.spawn_prompt(SpawnPromptMode::ExplicitRequestOnly),
             Some("spawn explicit request only prompt")

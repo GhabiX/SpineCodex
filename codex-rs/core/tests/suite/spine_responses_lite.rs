@@ -145,6 +145,15 @@ async fn resume_uses_saved_spine_tools_after_external_config_changes(
     Ok(())
 }
 
+/// The texts that tell the model which node it is in.
+fn markers(request: &responses::ResponsesRequest) -> Vec<String> {
+    request
+        .message_input_texts("developer")
+        .into_iter()
+        .filter(|text| text.starts_with("<spine_node "))
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn direct_spine_controls_admit_only_the_first_valid_native_ordinal() -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -187,12 +196,9 @@ async fn direct_spine_controls_admit_only_the_first_valid_native_ordinal() -> Re
 
     let requests = response_mock.requests();
     assert_eq!(requests.len(), 2);
-    assert_eq!(
-        requests[1]
-            .function_call_output_text("direct-open-first")
-            .as_deref(),
-        Some("Spine open accepted.\nNow in: 1.1 first child")
-    );
+    assert!(!requests[1].body_contains_text("direct-open-first"));
+    assert_eq!(markers(&requests[1]).len(), 1);
+    assert!(markers(&requests[1])[0].contains("You are now in task 1.1: first child\n"));
     let second = requests[1]
         .function_call_output_text("direct-open-second")
         .expect("second direct control output");
@@ -247,12 +253,9 @@ async fn direct_spine_controls_skip_runtime_invalid_earlier_call() -> Result<()>
         .function_call_output_text("direct-close-root")
         .context("invalid root close output")?;
     assert!(close_root.contains("no open Spine node is available to close"));
-    assert_eq!(
-        requests[1]
-            .function_call_output_text("direct-open-after-invalid")
-            .as_deref(),
-        Some("Spine open accepted.\nNow in: 1.1 valid child")
-    );
+    assert!(!requests[1].body_contains_text("direct-open-after-invalid"));
+    assert_eq!(markers(&requests[1]).len(), 1);
+    assert!(markers(&requests[1])[0].contains("You are now in task 1.1: valid child\n"));
     Ok(())
 }
 
@@ -310,12 +313,9 @@ async fn direct_spine_control_post_hook_failure_releases_next_ordinal() -> Resul
             .as_deref(),
         Some("first open blocked by test hook")
     );
-    assert_eq!(
-        requests[1]
-            .function_call_output_text("direct-open-after-hook")
-            .as_deref(),
-        Some("Spine open accepted.\nNow in: 1.1 hook survivor")
-    );
+    assert!(!requests[1].body_contains_text("direct-open-after-hook"));
+    assert_eq!(markers(&requests[1]).len(), 1);
+    assert!(markers(&requests[1])[0].contains("You are now in task 1.1: hook survivor\n"));
     Ok(())
 }
 
@@ -364,20 +364,35 @@ async fn parent_resumes_with_child_results_and_configured_node_prompt() -> Resul
     let requests = mock.requests();
     assert_eq!(requests.len(), 4);
     let resumed = &requests[3];
-    let nodes = resumed
-        .message_input_texts("developer")
-        .into_iter()
-        .filter(|text| text.starts_with("<spine_node "))
-        .collect::<Vec<_>>();
-    assert_eq!(nodes.len(), 1);
+    let nodes = markers(resumed);
+    assert_eq!(nodes.len(), 2);
     let parent = &nodes[0];
-    assert!(parent.contains("Fix billing"));
+    assert!(parent.contains("You are now in task 1.1: Fix billing\n"));
     assert!(resumed.message_input_texts("developer").iter().any(|text| {
         text == "<spine_memory node_id=\"1.1.1\" goal=\"Verify billing\">\nBoth checks passed\n</spine_memory>"
     }));
+    assert!(nodes[1].contains("You are back in task 1.1: Fix billing\n1.1.1 is finished"));
+    assert!(!nodes[1].contains(NODE_PROMPT));
+    // Each reply was a lone control, so each request ends with the marker it left.
+    for (request, position) in requests[1..].iter().zip([
+        "You are now in task 1.1: ",
+        "You are now in task 1.1.1: ",
+        "You are back in task 1.1: ",
+    ]) {
+        let input = request.input();
+        let last = input.last().expect("input")["content"][0]["text"].to_string();
+        assert!(last.contains(position), "{last}");
+        assert!(request.inputs_of_type("function_call").is_empty());
+    }
+    let (first, second) = (requests[1].input(), requests[2].input());
+    assert_eq!(&second[..first.len()], first.as_slice());
     assert_eq!(
-        resumed.function_call_output_text("return").as_deref(),
-        Some("Spine close accepted.\nClosed: 1.1.1 Verify billing\nNow in: 1.1 Fix billing")
+        resumed
+            .body_json()
+            .to_string()
+            .matches("Both checks passed")
+            .count(),
+        1
     );
     assert!(parent.contains(NODE_PROMPT));
     Ok(())
@@ -500,7 +515,7 @@ async fn sampling_source_is_projected_once_in_order() -> Result<()> {
 
     let rendered = serde_json::to_string(&requests[3].input())?;
     assert!(rendered.contains("sampling source complete"));
-    assert!(rendered.contains("sampling-source-close-call"));
+    assert!(!rendered.contains("sampling-source-close-call"));
     assert!(!rendered.contains("sampling-source-reasoning"));
     assert!(!rendered.contains("sampling-source-first-call"));
     assert!(!rendered.contains("sampling-source-second-call"));
@@ -555,9 +570,12 @@ async fn receipt_position_holds_beside_other_calls_and_a_rejected_control() -> R
     let requests = mock.requests();
     assert_eq!(requests.len(), 3);
     let output = |call_id: &str| requests[2].function_call_output_text(call_id);
+    assert_eq!(output("close"), None);
     assert_eq!(
-        output("close").as_deref(),
-        Some("Spine close accepted.\nClosed: 1.1 Read \"a\" & <b>\nNow in: 1 (root)")
+        markers(&requests[2]),
+        [
+            "<spine_node id=\"1\">\nYou are back at the root. 1.1 is finished, and its conclusion is above.\n</spine_node>"
+        ]
     );
     for call_id in ["plan-before", "plan-after"] {
         assert_eq!(output(call_id).as_deref(), Some("Plan updated"));

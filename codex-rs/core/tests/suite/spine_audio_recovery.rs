@@ -269,10 +269,8 @@ async fn spine_inline_rejection_in_a_nested_scope_preserves_sampled_audio(
             usize::from(previously_sampled)
         );
     }
-    assert_eq!(
-        requests[6].function_call_output_text("close").as_deref(),
-        Some("Spine close accepted.\nClosed: 1.1.1 Listen\nNow in: 1.1 Investigate")
-    );
+    assert_eq!(requests[6].function_call_output_text("close"), None);
+    assert!(requests[6].body_contains_text("You are back in task 1.1: Investigate"));
     assert!(requests[6].body_contains_text("Transcript only."));
     Ok(())
 }
@@ -318,10 +316,8 @@ async fn spine_audio_retry_preserves_the_open_scope(mode: ThreadHistoryMode) -> 
     );
     assert_eq!(requests[2].inputs_of_type("reasoning").len(), 1);
     assert!(requests[4].body_contains_text("Private child notes."));
-    assert_eq!(
-        requests[5].function_call_output_text("close").as_deref(),
-        Some("Spine close accepted.\nClosed: 1.1 Listen\nNow in: 1 (root)")
-    );
+    assert_eq!(requests[5].function_call_output_text("close"), None);
+    assert!(requests[5].body_contains_text("You are back at the root. 1.1 is finished"));
     for request in &requests[4..] {
         assert_eq!(
             request.message_input_audio_file_ids("user"),

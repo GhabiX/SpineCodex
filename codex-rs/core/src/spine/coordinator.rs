@@ -36,6 +36,7 @@ mod compact;
 pub(crate) use compact::PreparedCanonicalCompact;
 mod replay;
 mod session;
+mod settled;
 mod unsaved;
 
 pub(crate) use archive::CoordinatorError;
@@ -65,6 +66,7 @@ pub(crate) struct CanonicalSamplingCommit {
     transition: SpineTransitionItem,
     prepared: PreparedSamplingCommit,
     context: PreparedCodexContextPlan,
+    settled: Vec<(SourceCellId, Option<ResponseItemEnvelope>)>,
     tree_update: Option<codex_protocol::protocol::SpineTreeUpdateEvent>,
     usage_sample: Option<TokenUsageSample>,
 }
@@ -99,7 +101,9 @@ pub(crate) struct CodexSpineCoordinator {
     source_items: BTreeMap<SourceCellId, ResponseItemEnvelope>,
     /// Sources observed since the latest sampling began.
     sampling_sources: Vec<SourceCellId>,
-    audio_edits: BTreeMap<SourceCellId, Option<ResponseItemEnvelope>>,
+    /// Source rows the model sees replaced (`Some`) or not at all (`None`):
+    /// evicted audio and settled controls.
+    row_edits: BTreeMap<SourceCellId, Option<ResponseItemEnvelope>>,
     replay_seed: Option<Vec<ReplaySeedItem>>,
     node_prompt: String,
     pub(crate) durability_fault: Option<String>,
@@ -130,7 +134,7 @@ impl CodexSpineCoordinator {
             next_boundary: 0,
             source_items: BTreeMap::new(),
             sampling_sources: Vec::new(),
-            audio_edits: BTreeMap::new(),
+            row_edits: BTreeMap::new(),
             replay_seed: Some(Vec::new()),
             node_prompt,
             durability_fault: None,
@@ -183,7 +187,7 @@ impl CodexSpineCoordinator {
             &plan,
             &snapshot,
             &self.source_items,
-            &self.audio_edits,
+            &self.row_edits,
             source_positions,
             &nodes,
             &self.node_prompt,
@@ -285,11 +289,20 @@ impl CodexSpineCoordinator {
             prepared.projection(),
             prepared.node_context_costs(&self.context_window_samples),
         );
+        let settled = settled::settled_rows(
+            prepared.projection(),
+            prepared.durable_record(),
+            self.sampling_sources
+                .iter()
+                .filter_map(|id| Some((id.clone(), &self.source_items.get(id)?.item))),
+        );
+        let mut row_edits = self.row_edits.clone();
+        row_edits.extend(settled.iter().cloned());
         let context = match prepare_codex_context_plan(
             prepared.context_plan(),
             &self.runtime.source_snapshot(),
             &self.source_items,
-            &self.audio_edits,
+            &row_edits,
             None,
             &nodes,
             &self.node_prompt,
@@ -312,15 +325,10 @@ impl CodexSpineCoordinator {
             });
         let mut usage_samples = self.usage_samples.clone();
         usage_samples.extend(usage_sample);
-        let tree_update = self
-            .jit_enabled()
-            .then(|| {
-                context
-                    .items
-                    .iter()
-                    .rev()
-                    .find_map(|item| item.item.turn_id())
-                    .map(|turn_id| {
+        let tree_update =
+            self.jit_enabled()
+                .then(|| {
+                    self.latest_turn_id(&context).map(|turn_id| {
                         let settled = prepared
                             .durable_record()
                             .executions
@@ -342,15 +350,27 @@ impl CodexSpineCoordinator {
                         snapshot.turn_id = turn_id.to_string();
                         snapshot
                     })
-            })
-            .flatten();
+                })
+                .flatten();
         Ok(Some(CanonicalSamplingCommit {
             transition,
             prepared,
             context,
+            settled,
             tree_update,
             usage_sample,
         }))
+    }
+
+    /// The model may no longer see any item of the latest reply, so its turn
+    /// comes from the sources.
+    fn latest_turn_id<'a>(&'a self, context: &'a PreparedCodexContextPlan) -> Option<&'a str> {
+        self.sampling_sources
+            .iter()
+            .rev()
+            .filter_map(|id| self.source_items.get(id))
+            .chain(context.items.iter().rev())
+            .find_map(|item| item.item.turn_id())
     }
 
     #[cfg(test)]
@@ -385,6 +405,7 @@ impl CodexSpineCoordinator {
         let CanonicalSamplingCommit {
             prepared,
             context,
+            settled,
             usage_sample,
             ..
         } = commit;
@@ -400,6 +421,7 @@ impl CodexSpineCoordinator {
             })
             .collect();
         let output = self.runtime.install_prepared(prepared)?;
+        self.row_edits.extend(settled);
         self.usage_samples.extend(usage_sample);
         Ok(InstalledCanonicalCommit {
             context,
@@ -410,16 +432,11 @@ impl CodexSpineCoordinator {
 
     pub(crate) fn publish_canonical_sampling(&mut self, commit: &InstalledCanonicalCommit) {
         self.user_messages = commit.context.user_messages.clone();
-        let event_id = commit
-            .context
-            .items
-            .iter()
-            .rev()
-            .find_map(|item| item.item.turn_id());
+        let event_id = self.latest_turn_id(&commit.context).map(str::to_string);
         self.observer.publish_committed(
             &commit.projection,
             &self.runtime.tree_snapshot(&self.usage_samples),
-            event_id,
+            event_id.as_deref(),
             self.user_messages.clone(),
             &commit.settled_spawn_call_ids,
         );

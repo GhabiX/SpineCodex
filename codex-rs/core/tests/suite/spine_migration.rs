@@ -104,7 +104,8 @@ async fn native_metadata_survives_spine_open_persistence_and_cold_resume() -> Re
             responses::strip_metadata_from_json(responses::strip_response_item_ids_from_json(
                 selected(&body["input"])
             )),
-            expected,
+            json!([expected[0]]),
+            "the settled call stays in the rollout only"
         );
         assert!(request.body_contains_text("<spine_node"));
     }

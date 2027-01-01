@@ -334,6 +334,8 @@ fn content_text(item: &ContentItem) -> Option<String> {
 pub(crate) struct NodeLabels {
     pub(crate) context_costs: BTreeMap<spine_core::host::NodeId, spine_core::host::NodeContextCost>,
     pub(crate) goals: BTreeMap<spine_core::host::NodeId, String>,
+    /// Parents that are tasks themselves, not the root.
+    pub(crate) parents: BTreeMap<spine_core::host::NodeId, spine_core::host::NodeId>,
 }
 
 impl NodeLabels {
@@ -347,9 +349,16 @@ impl NodeLabels {
             .iter()
             .filter_map(|node| Some((node.id.clone(), node.summary.clone()?)))
             .collect();
+        let parents = projection
+            .nodes
+            .iter()
+            .filter_map(|node| Some((node.id.clone(), node.parent.clone()?)))
+            .filter(|(_, parent)| parent.parts().len() > 1)
+            .collect();
         Self {
             context_costs,
             goals,
+            parents,
         }
     }
 }
@@ -390,13 +399,14 @@ fn materialize_context(
                 }
             }
             ContextItem::SyntheticNode {
-                node_id,
-                summary,
-                status,
+                node_id, summary, ..
             } => materialized.push(ContextualUserFragment::into(SpineNodeFragment::new(
                 node_id,
                 summary,
-                *status,
+                nodes
+                    .parents
+                    .get(node_id)
+                    .map(|id| (id, nodes.goals.get(id).map_or("", String::as_str))),
                 nodes
                     .context_costs
                     .get(node_id)
