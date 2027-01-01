@@ -146,8 +146,8 @@ impl SpineNodeFragment {
             Some(goal) => format!(
                 "You are back in task {node_id}: {}\n\
                  {closed} is finished, and its conclusion is above. Continue with what this goal \
-                 still needs: open another task inside it, or, once the goal is met, move on to \
-                 the next one beside it or close it.",
+                 still needs. If a piece has a goal of its own, open another task for it here. \
+                 Once the goal is met, move on to the next task beside it, or close it.",
                 short_goal(goal, MAX_SHOWN_GOAL_CHARS),
             ),
             None => format!(

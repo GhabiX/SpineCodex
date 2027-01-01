@@ -16,7 +16,8 @@ use spine_core::host::SpineProjection;
 /// The tree already holds what `open`, `close` and `next` did, so the call, its
 /// receipt and the reasoning of that reply leave the model's context. Everything
 /// else in the reply stays. The marker of the new node stands for `open` and
-/// `next`; a marker in place of the call says where `close` returned to.
+/// `next`; for `close`, a marker in the first row that leaves says where it
+/// returned to, so that it comes before what ran beside the call.
 /// The rollout and the tree keep the whole reply.
 pub(super) fn settled_rows<'a, K>(
     projection: &SpineProjection,
@@ -37,7 +38,7 @@ pub(super) fn settled_rows<'a, K>(
     reply
         .into_iter()
         .filter_map(|(key, item)| match item {
-            ResponseItem::Reasoning { .. } => Some((key, None)),
+            ResponseItem::Reasoning { .. } => Some((key, marker.take())),
             ResponseItem::FunctionCall { call_id, .. } if call_id == control => {
                 Some((key, marker.take()))
             }

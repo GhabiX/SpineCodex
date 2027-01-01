@@ -2804,17 +2804,17 @@ fn a_settled_control_leaves_its_marker_and_the_rest_of_its_reply() {
     expected.extend(rest("three"));
     assert_eq!(session.outline(), expected);
 
-    // The marker stands where the call was, between the call and the output it ran beside.
+    // The marker comes before everything else the reply left.
     session.reply("four", Some(close_with("error fixed")));
     let mut expected = after_first;
     expected.extend([
         "<spine_memory node_id=\"1.1.2\" goal=\"Fix the &quot;error&quot; &lt;now&gt;\">\nerror fixed\n</spine_memory>".to_string(),
-        "four says".to_string(),
-        "call four-shell".to_string(),
         marker(
             "1.1",
-            "You are back in task 1.1: Finish the login flow\n1.1.2 is finished, and its conclusion is above. Continue with what this goal still needs: open another task inside it, or, once the goal is met, move on to the next one beside it or close it.",
+            "You are back in task 1.1: Finish the login flow\n1.1.2 is finished, and its conclusion is above. Continue with what this goal still needs. If a piece has a goal of its own, open another task for it here. Once the goal is met, move on to the next task beside it, or close it.",
         ),
+        "four says".to_string(),
+        "call four-shell".to_string(),
         "output four-shell".to_string(),
     ]);
     assert_eq!(session.outline(), expected);
@@ -2828,9 +2828,9 @@ fn a_settled_control_leaves_its_marker_and_the_rest_of_its_reply() {
             "<spine_memory node_id=\"1.1.1\" goal=\"Find the cause.\">\ncause found\n</spine_memory>",
             "<spine_memory node_id=\"1.1.2\" goal=\"Fix the &quot;error&quot; &lt;now&gt;\">\nerror fixed\n</spine_memory>",
             "<spine_memory node_id=\"1.1\" goal=\"Finish the login flow\">\nlogin works\n</spine_memory>",
+            "<spine_node id=\"1\">\nYou are back at the root. 1.1 is finished, and its conclusion is above.\n</spine_node>",
             "five says",
             "call five-shell",
-            "<spine_node id=\"1\">\nYou are back at the root. 1.1 is finished, and its conclusion is above.\n</spine_node>",
             "output five-shell",
         ]
     );
